@@ -42,10 +42,12 @@ fn Parts.with(parts: Parts, entries: str) -> Vec<u8> fails { std.crypto.HkdfErro
 fn header_cases(parts: Parts) -> Vec<Case> fails { std.crypto.HkdfError } {
     let own = parts.entry
     let broken = "-> X25519 a\n\n"
+    // Of the right length, so that only the missing argument is wrong.
+    let body = std.enc.base64_str(b"thirty-two bytes, wrong ones: 32", .StandardNoPad)
     let cases: Vec<Case> = [
         Case { name: "a broken entry after the one that opens the file", file: parts.with("$own$broken")?, opens: true }
         Case { name: "a broken entry before the one that opens the file", file: parts.with("$broken$own")?, opens: false }
-        Case { name: "an X25519 entry without an argument", file: parts.with("-> X25519\n\n$own")?, opens: false }
+        Case { name: "an X25519 entry without an argument", file: parts.with("-> X25519\n$body\n$own")?, opens: false }
     ]
     for (count, opens) in [(128u64, true), (129u64, false)] {
         let entry = "-> x${std.text.repeat(" a", count)}\n\n"
