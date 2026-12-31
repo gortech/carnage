@@ -25,7 +25,6 @@ jobs:
           echo "63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  age.tar.gz" | sha256sum -c
           sudo tar -xzf age.tar.gz -C /usr/local/bin --strip-components 1
           rm age.tar.gz
-      - run: blood pkg fetch
       - run: blood check
       - run: blood lint
       - run: blood test
