@@ -1,0 +1,113 @@
+namespace acceptance
+
+// These tests run the original age, version 1.3 or newer, with its plugin for passphrases.
+
+const PASSPHRASE: str = "correct horse battery staple"
+
+/// Runs a program of age, and gives what it printed.
+fn run(program: str, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.sys.Nonzero } {
+    let command = std.sys.command(program)
+    command.args = args.clone()
+    command.env = .Some(["PATH=${std.sys.Env.var("PATH") ?? ""}", "HOME=${std.sys.Env.var("HOME") ?? ""}", "AGE_PASSPHRASE=$PASSPHRASE"])
+    std.sys.Process.run(command)?.stdout.clone()
+}
+
+/// A way to open files, for this library and for age.
+struct Lock {
+    name: str
+    identity: str
+    recipient: str
+}
+
+fn Lock.identities(lock: Lock) -> Vec<carnage.Identity> fails { carnage.Error } {
+    if lock.identity == "" { [carnage.Identity.from_passphrase(PASSPHRASE)?] } else { carnage.identities_in(lock.identity)? }
+}
+
+fn Lock.recipient_here(lock: Lock) -> carnage.Recipient fails { carnage.Error } {
+    // Less work than usual, because these tests encrypt often.
+    if lock.identity == "" { carnage.Recipient.from_passphrase(PASSPHRASE)?.with_work(12)? } else { carnage.Recipient.parse(lock.recipient)? }
+}
+
+fn contents() -> Vec<Vec<u8>> {
+    let long: Vec<u8> = []
+    for i in 0..200_000 { long.push((i * 7 % 251).to_u8()) }
+    [[], std.bytes.of_str("hello\n"), long.view_of()[..65_536].to_vec(), long]
+}
+
+/// Sends files both ways, in both forms.
+fn exchange(folder: str, lock: Lock) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Random, carnage.Crypto, std.test.Asserts } fails { carnage.Error, std.sys.IoError, std.sys.Nonzero } {
+    let key = "$folder/${lock.name}.key"
+    std.sys.Fs.write(key, std.bytes.of_str(lock.identity))?
+    let (open, close): (Vec<str>, Vec<str>) = if lock.identity == "" { (["-d", "-j", "batchpass"], ["-e", "-j", "batchpass"]) } else { (["-d", "-i", key.clone()], ["-e", "-r", lock.recipient.clone()]) }
+    for plain in contents() {
+        for form in [carnage.Form.Binary, carnage.Form.Text] {
+            std.sys.Fs.write("$folder/ours.age", carnage.encrypt(plain, [lock.recipient_here()?], form)?)?
+            let args = open.clone()
+            args.append_cloned(["-o", "$folder/opened", "$folder/ours.age"])
+            let _ = run("age", args)?
+            assert std.sys.Fs.read("$folder/opened")? == plain
+
+            std.sys.Fs.write("$folder/plain", plain.clone())?
+            let args = close.clone()
+            if form is .Text { args.push("-a") }
+            args.append_cloned(["-o", "$folder/theirs.age", "$folder/plain"])
+            let _ = run("age", args)?
+            assert carnage.decrypt(std.sys.Fs.read("$folder/theirs.age")?, lock.identities()?)? == plain
+        }
+    }
+}
+
+fn new_lock(name: str, args: Vec<str>) -> Lock needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.sys.Nonzero } {
+    let file = run("age-keygen", args)?
+    let recipient = ""
+    for line in file.lines() { if line.starts_with("# public key: ") { recipient = line[14..].clone() } }
+    Lock { name: name.clone(), identity: file, recipient }
+}
+
+@tag("age")
+@timeout(ms: 120_000)
+test "age opens our files, and we open its files" {
+    provide { std.sys.Host, carnage.awslc.Sys, carnage.awslc.Live } {
+        let temp = std.test.TempDir.with_prefix("carnage")?
+        defer std.test.TempDir.close_quiet(move temp)
+        exchange(temp.path(), new_lock("x25519", ["-pq=false"])?)?
+        exchange(temp.path(), new_lock("post-quantum", [])?)?
+        exchange(temp.path(), Lock { name: "passphrase", identity: "", recipient: "" })?
+    }
+}
+
+@tag("age")
+@timeout(ms: 120_000)
+test "age and Blood's own cryptography open each other's files" {
+    provide { std.sys.Host, carnage.Unaudited } {
+        let temp = std.test.TempDir.with_prefix("carnage")?
+        defer std.test.TempDir.close_quiet(move temp)
+        exchange(temp.path(), new_lock("x25519", ["-pq=false"])?)?
+        exchange(temp.path(), Lock { name: "passphrase", identity: "", recipient: "" })?
+    }
+}
+
+@tag("age")
+test "age takes our keys, and each recipient of a file can open it" {
+    provide { std.sys.Host, carnage.awslc.Sys, carnage.awslc.Live } {
+        let temp = std.test.TempDir.with_prefix("carnage")?
+        defer std.test.TempDir.close_quiet(move temp)
+        for post_quantum in [false, true] {
+            let keys: Vec<carnage.Identity> = []
+            let recipients: Vec<carnage.Recipient> = []
+            for _ in 0..2 {
+                let key = if post_quantum { carnage.Identity.new_post_quantum()? } else { carnage.Identity.new_x25519()? }
+                recipients.push(key.recipient()?)
+                keys.push(key)
+            }
+            let file = temp.join("file.age")?
+            std.sys.Fs.write(file, carnage.encrypt(b"for two", recipients)?)?
+            for i in 0u64..2 {
+                let key = temp.join("key")?
+                std.sys.Fs.write(key, std.bytes.of_str(keys[i].reveal()?))?
+                assert run("age-keygen", ["-y", key.clone()])?.trim() == recipients[i].to_text()?
+                assert run("age", ["-d", "-i", key.clone(), file.clone()])? == "for two"
+            }
+        }
+    }
+}

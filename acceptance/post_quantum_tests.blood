@@ -10,3 +10,17 @@ test "a post-quantum key gives the public key that age-keygen gives" {
         assert carnage.Recipient.parse(PUBLIC)?.to_text()? == PUBLIC
     }
 }
+
+test "a post-quantum file needs ML-KEM only from the one who has such a key" {
+    let keys = carnage.identities_in(SECRET)?
+    let file = provide { std.sys.Host, carnage.awslc.Sys, carnage.awslc.Live } { carnage.encrypt(b"hello", [carnage.Recipient.parse(PUBLIC)?])? }
+    provide { std.sys.Host, carnage.Unaudited } {
+        assert (try carnage.decrypt(file, move keys)) is .Err(carnage.Error.Unsupported)
+        assert (try carnage.decrypt(file, [carnage.Identity.new_x25519()?])) is .Err(carnage.Error.NoMatch)
+    }
+    provide { std.sys.Host, carnage.awslc.Sys, carnage.awslc.Live } {
+        assert carnage.decrypt(file, carnage.identities_in(SECRET)?)? == b"hello"
+        assert (try carnage.decrypt(file, [carnage.Identity.new_post_quantum()?])) is .Err(carnage.Error.NoMatch)
+        assert (try carnage.decrypt(file, [carnage.Identity.new_x25519()?])) is .Err(carnage.Error.NoMatch)
+    }
+}
