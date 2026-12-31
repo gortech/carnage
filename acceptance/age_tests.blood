@@ -114,3 +114,18 @@ test "age takes our keys, and each recipient of a file can open it" {
         }
     }
 }
+
+@tag("age")
+test "age opens a file with the most recipients, whose keys are the longest" {
+    provide { std.sys.Host, carnage.awslc.Sys, carnage.awslc.Live } {
+        let temp = std.test.TempDir.with_prefix("carnage")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let own = carnage.Identity.new_post_quantum()?
+        let (key, file) = (temp.join("key")?, temp.join("file.age")?)
+        std.sys.Fs.write(key, std.bytes.of_str(own.reveal()?))?
+        let bytes = carnage.encrypt(b"for many", Vec.filled(carnage.MAX_RECIPIENTS, own.recipient()?))?
+        std.sys.Fs.write(file, bytes)?
+        assert run("age", ["-d", "-i", key, file])? == "for many"
+        assert carnage.decrypt(bytes, [own])? == b"for many"
+    }
+}

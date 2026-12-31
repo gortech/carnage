@@ -5,6 +5,10 @@ priv const COLUMNS: u64 = 64
 /// The bytes that fill a line of base64.
 priv const LINE_BYTES: u64 = 48
 
+/// The most recipients of one file, so that a file cannot ask for endless work. The original age has the
+/// same limit.
+pub const MAX_RECIPIENTS: u64 = 1_024
+
 /// The key of a file, wrapped for one recipient.
 priv struct Stanza {
     kind: str
@@ -60,6 +64,7 @@ pub fn Header.parse(bytes: [u8]) -> Header fails { Error } {
             if mac.len() != 32 { fail Error.Header }
             return Header { stanzas, mac, signed: start + 3 }
         }
+        if stanzas.len() == MAX_RECIPIENTS { fail Error.Header }
         let args = arguments(line, "-> ")?
         let body: Vec<u8> = []
         while true {

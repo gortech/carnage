@@ -274,3 +274,21 @@ test "no two files share a key, a share, a salt or a nonce" {
         }
     }
 }
+
+test "a file has at most as many recipients as age allows" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let own = Identity.new_x25519()?
+        let most = Vec.filled(MAX_RECIPIENTS, own.recipient()?)
+        let file = encrypt(b"hello", most)?
+        assert decrypt(file, [own.clone()])? == b"hello"
+        most.push(own.recipient()?)
+        assert (try encrypt(b"hello", most)) is .Err(Error.TooManyRecipients)
+        let file_key: [u8; 16] = [7u8; 16]
+        let stanzas = Vec.filled(MAX_RECIPIENTS + 1, wrap(own.recipient()?, file_key)?)
+        // With its nonce and an empty last piece, so that only the header is wrong.
+        let contents: [u8; 32] = [0u8; 32]
+        let crowded = write_header(stanzas, file_key)?
+        crowded.push_bytes(contents)
+        assert (try decrypt(crowded, [own])) is .Err(Error.Header)
+    }
+}

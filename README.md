@@ -96,6 +96,7 @@ complete. The example writes to a second file first, and renames it at the end.
   that matters.
 - **A passphrase needs memory:** 256 MiB in files that age makes. A file from somebody else can ask for up to 4 GiB, so
   more than 256 MiB fails with `WorkFactor` until you allow it with `identity.with_limit(22)`.
+- **A file has at most 1,024 recipients,** as with age.
 - **A wrong passphrase looks like a wrong key.** Both give `NoMatch`.
 - **Secrets stay in memory for a while.** Keys and passphrases never appear in an error or when you print a value. The
   library erases the keys it calculates, but not the ones you give it, and Blood cannot promise that no copy remains.

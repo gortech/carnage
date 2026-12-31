@@ -24,6 +24,8 @@ pub enum Error {
     BadKeyFile { line: u64 }
     EmptyPassphrase
     NoRecipients
+    /// More than [[MAX_RECIPIENTS]].
+    TooManyRecipients
     /// A passphrase must be the only recipient, and a post-quantum key cannot stand next to an X25519
     /// key, which would undo its protection.
     MixedRecipients

@@ -12,6 +12,7 @@ priv const ZERO_NONCE: [u8; 12] = [0u8; 12]
 /// Fails unless a file may have all of these recipients together.
 priv fn check_together(recipients: [Recipient]) fails { Error } {
     if recipients.is_empty() { fail Error.NoRecipients }
+    if recipients.len() > MAX_RECIPIENTS { fail Error.TooManyRecipients }
     for recipient in recipients {
         if recipient.kind != recipients[0].kind || (recipient.kind is .Passphrase && recipients.len() > 1) { fail Error.MixedRecipients }
     }
