@@ -19,7 +19,6 @@ priv fn expand(extracted: [u8; 32], info: [u8]) -> [u8; 32] needs { Crypto } fai
     Crypto.hmac_sha256(extracted, input)?
 }
 
-/// The Curve25519 public key that belongs to `secret`.
 priv fn x25519_public(secret: [u8; 32]) -> [u8; 32] needs { Crypto } fails { Crypto.Error } {
     let base: [u8; 32] = [0u8; 32]
     base[0] = 9

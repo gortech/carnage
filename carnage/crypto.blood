@@ -78,3 +78,18 @@ priv fn seal_vec(key: [u8; 32], nonce: [u8; 12], plain: [u8]) -> Vec<u8> needs {
     Crypto.seal(key, nonce, plain, mut sealed.view_of_mut())?
     sealed
 }
+
+/// 32 or fewer random bytes, filled up with zeros.
+priv fn random(len: u64) -> [u8; 32] needs { std.sys.Random } fails { Error } {
+    let bytes = std.sys.Random.bytes(len) catch { _ => fail Error.NoRandom }
+    if bytes.len() != len { fail Error.NoRandom }
+    let out = array_32(bytes)
+    std.crypto.Wipe.wipe_in_place(mut bytes)
+    out
+}
+
+priv fn array_32(bytes: [u8]) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    let _ = std.slice.copy_bytes(mut out, bytes)
+    out
+}

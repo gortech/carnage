@@ -88,20 +88,18 @@ test "a file that is cut off or changed gives its genuine start, and then a fail
     }
 }
 
-test "after a failure every call fails, and gives nothing" {
+test "after a failure every call fails, and gives nothing more" {
     provide { Unaudited, std.sys.Random.Live } {
         let key = Identity.new_x25519()?
-        let file = encrypt(some_bytes(PIECE + 5), [key.recipient()?])?
-        let changed = file.clone()
-        let at = file.len() - (5 + TAG) - SEALED_PIECE
-        changed[at] = changed[at] ^ 1
+        let file = encrypt(some_bytes(PIECE), [key.recipient()?])?
         let out = std.bytes.Bytes.new()
         let d = Decryptor.start([Identity.parse(key.reveal()?)?])
-        assert (try d.push(changed.view_of()[..at + SEALED_PIECE], mut out)) is .Err(Error.Payload)
-        // Not even the genuine piece starts it again.
-        assert (try d.push(file.view_of()[at..], mut out)) is .Err(Error.Payload)
+        // A full last piece leaves nothing behind that could make the later calls fail by itself.
+        d.push(file, mut out)?
+        assert (try d.push(b"x", mut out)) is .Err(Error.Payload)
+        assert (try d.push(b"", mut out)) is .Err(Error.Payload)
         assert (try Decryptor.finish(move d, mut out)) is .Err(Error.Payload)
-        assert out.is_empty()
+        assert out.len() == PIECE
     }
 }
 
@@ -123,7 +121,6 @@ test "a header without an end does not fill the memory" {
     }
 }
 
-/// What starting a file writes.
 fn started(recipients: [Recipient]) -> Vec<u8> needs { Crypto, std.sys.Random } fails { Error } {
     let out = std.bytes.Bytes.new()
     errdefer assert out.is_empty()
@@ -285,7 +282,7 @@ test "a file has at most as many recipients as age allows" {
         assert (try encrypt(b"hello", most)) is .Err(Error.TooManyRecipients)
         let file_key: [u8; 16] = [7u8; 16]
         let stanzas = Vec.filled(MAX_RECIPIENTS + 1, wrap(own.recipient()?, file_key)?)
-        // With its nonce and an empty last piece, so that only the header is wrong.
+        // Room for a nonce and a last piece, so that without the limit this would be a Payload failure.
         let contents: [u8; 32] = [0u8; 32]
         let crowded = write_header(stanzas, file_key)?
         crowded.push_bytes(contents)

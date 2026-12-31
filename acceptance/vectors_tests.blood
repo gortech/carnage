@@ -22,9 +22,9 @@ fn Vector.read(name: str) -> Vector needs { std.sys.Fs } fails { std.sys.IoError
         let end = std.bytes.next_line(bytes, mut at)
         if start == end { break }
         let line = std.text.from_utf8_slice(bytes.view_of()[start..end])?
-        let colon = line.find(": ") catch { NotFound => fail std.Malformed { at: start } }
-        let value = line[colon + 2..].clone()
-        match line[..colon] {
+        let field = std.text.split_once(line, ": ") catch { NotFound => fail std.Malformed { at: start } }
+        let value = field.after.clone()
+        match field.before {
             "expect" => { vector.expect = value }
             "payload" => { vector.hash = value }
             "identity" => { vector.keys.push(value) }

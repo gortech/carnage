@@ -4,7 +4,6 @@ namespace acceptance
 
 const PASSPHRASE: str = "correct horse battery staple"
 
-/// Runs a program of age, and gives what it printed.
 fn run(program: str, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.sys.Nonzero } {
     let command = std.sys.command(program)
     command.args = args.clone()
@@ -40,7 +39,6 @@ fn contents() -> Vec<Vec<u8>> {
     [[], std.bytes.of_str("hello\n"), long.view_of()[..65_536].to_vec(), long]
 }
 
-/// Sends files both ways, in both forms.
 fn exchange(folder: str, lock: Lock) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Random, carnage.Crypto, std.test.Asserts } fails { carnage.Error, std.sys.IoError, std.sys.Nonzero } {
     let key = "$folder/${lock.name}.key"
     std.sys.Fs.write(key, std.bytes.of_str(lock.identity))?
@@ -63,7 +61,7 @@ fn exchange(folder: str, lock: Lock) needs { std.sys.Process, std.sys.Env, std.s
 fn new_lock(name: str, args: Vec<str>) -> Lock needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.sys.Nonzero } {
     let file = run("age-keygen", args)?
     let recipient = ""
-    for line in file.lines() { if line.starts_with("# public key: ") { recipient = line[14..].clone() } }
+    for line in file.lines() { recipient = std.text.strip_prefix(line, "# public key: ") catch { NotFound => continue } }
     Lock { name: name.clone(), identity: file, recipient }
 }
 

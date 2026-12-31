@@ -16,9 +16,11 @@ pub enum Error {
     Payload
     /// The installed [[Crypto]] cannot use this kind of key.
     Unsupported
-    /// The passphrase needs more work than allowed. See [[Identity.with_limit]].
+    /// The passphrase needs more work than allowed, see [[Identity.with_limit]]. Or a program asked for
+    /// a work factor of 0, or for one above [[MAX_WORK_FACTOR]].
     WorkFactor { asked: u64, limit: u64 }
-    /// This text is not a key.
+    /// This text is not a key. Or it is a public key that belongs to no secret key, or a passphrase was
+    /// asked for its text as a key.
     BadKey
     /// The key file has something other than a key in this line. Line 0 means that it has no key.
     BadKeyFile { line: u64 }
@@ -37,19 +39,4 @@ pub enum Error {
 
 priv fn as_error(cause: Crypto.Error) -> Error {
     if cause is .Unsupported { Error.Unsupported } else { Error.Crypto }
-}
-
-/// 32 or fewer random bytes, filled up with zeros.
-priv fn random(len: u64) -> [u8; 32] needs { std.sys.Random } fails { Error } {
-    let bytes = std.sys.Random.bytes(len) catch { _ => fail Error.NoRandom }
-    if bytes.len() != len { fail Error.NoRandom }
-    let out = array_32(bytes)
-    std.crypto.Wipe.wipe_in_place(mut bytes)
-    out
-}
-
-priv fn array_32(bytes: [u8]) -> [u8; 32] {
-    let out: [u8; 32] = [0u8; 32]
-    let _ = std.slice.copy_bytes(mut out, bytes)
-    out
 }

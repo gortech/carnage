@@ -34,7 +34,7 @@ test "anything that is not exactly a key is refused" {
     assert is_bad(std.text.ascii_upper_str(PUBLIC))
     assert is_bad(std.text.ascii_lower_str(SECRET))
     assert is_bad("a${SECRET[1..]}")
-    // Right in every way but the length, or the bits after the last byte.
+    // Right in every way but the length.
     for len in [0u64, 31, 33] {
         let bytes: Vec<u8> = Vec.filled(len, 1)
         assert is_bad(bech32("age", bytes))

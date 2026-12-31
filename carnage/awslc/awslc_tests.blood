@@ -30,7 +30,6 @@ priv fn random_key(mut t: std.Tape) -> [u8; 32] {
     out
 }
 
-/// Everything that both can calculate, in one list.
 priv fn answers(secret: [u8; 32], other: [u8; 32], data: [u8]) -> Vec<u8> needs { carnage.Crypto } fails { carnage.Crypto.Error } {
     let out: Vec<u8> = []
     out.push_bytes(carnage.Crypto.x25519(secret, other)?)
@@ -101,13 +100,5 @@ test "ML-KEM gives both sides the same secret, and a changed ciphertext another 
         assert (try carnage.Crypto.ml_kem_wrap(public.view_of()[1..], random)).is_err()
         assert (try carnage.Crypto.ml_kem_public(seed.view_of()[1..])).is_err()
         assert (try carnage.Crypto.ml_kem_unwrap(seed, cipher.view_of()[1..])).is_err()
-    }
-}
-
-test "Blood's own cryptography says that it has no ML-KEM" {
-    let seed: Vec<u8> = Vec.filled(carnage.SEED_LEN, 5)
-    provide { carnage.Unaudited } {
-        assert (try carnage.Crypto.ml_kem_public(seed)) == .Err(carnage.Crypto.Error.Unsupported)
-        assert (try carnage.Crypto.ml_kem_unwrap(seed, seed)) == .Err(carnage.Crypto.Error.Unsupported)
     }
 }

@@ -5,7 +5,6 @@ priv const END_LINE: str = "-----END AGE ENCRYPTED FILE-----"
 /// The most white space before the text form, and after it. The original age has the same limit.
 priv const MAX_BLANK: u64 = 1024
 
-/// Turns the bytes of a file into its text form.
 priv struct TextWriter {
     /// Bytes that do not fill a line yet.
     held: Vec<u8>
@@ -43,7 +42,6 @@ priv enum TextReader.Place {
     After
 }
 
-/// Turns the text form back into the bytes of the file.
 priv struct TextReader {
     place: TextReader.Place = .Before
     line: Vec<u8> = []
