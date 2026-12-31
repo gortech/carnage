@@ -12,6 +12,12 @@ fn run(program: str, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Env
     std.sys.Process.run(command)?.stdout.clone()
 }
 
+fn with(args: Vec<str>, more: Vec<str>) -> Vec<str> {
+    let out = args.clone()
+    out.append_cloned(more)
+    out
+}
+
 /// A way to open files, for this library and for age.
 struct Lock {
     name: str
@@ -39,19 +45,16 @@ fn exchange(folder: str, lock: Lock) needs { std.sys.Process, std.sys.Env, std.s
     let key = "$folder/${lock.name}.key"
     std.sys.Fs.write(key, std.bytes.of_str(lock.identity))?
     let (open, close): (Vec<str>, Vec<str>) = if lock.identity == "" { (["-d", "-j", "batchpass"], ["-e", "-j", "batchpass"]) } else { (["-d", "-i", key.clone()], ["-e", "-r", lock.recipient.clone()]) }
-    for plain in contents() {
+    for content in move contents() {
+        std.sys.Fs.write("$folder/plain", content)?
+        let plain = std.sys.Fs.read("$folder/plain")?
         for form in [carnage.Form.Binary, carnage.Form.Text] {
             std.sys.Fs.write("$folder/ours.age", carnage.encrypt(plain, [lock.recipient_here()?], form)?)?
-            let args = open.clone()
-            args.append_cloned(["-o", "$folder/opened", "$folder/ours.age"])
-            let _ = run("age", args)?
+            let _ = run("age", with(open, ["-o", "$folder/opened", "$folder/ours.age"]))?
             assert std.sys.Fs.read("$folder/opened")? == plain
 
-            std.sys.Fs.write("$folder/plain", plain.clone())?
-            let args = close.clone()
-            if form is .Text { args.push("-a") }
-            args.append_cloned(["-o", "$folder/theirs.age", "$folder/plain"])
-            let _ = run("age", args)?
+            let options: Vec<str> = if form is .Text { ["-a", "-o"] } else { ["-o"] }
+            let _ = run("age", with(with(close, options), ["$folder/theirs.age", "$folder/plain"]))?
             assert carnage.decrypt(std.sys.Fs.read("$folder/theirs.age")?, lock.identities()?)? == plain
         }
     }

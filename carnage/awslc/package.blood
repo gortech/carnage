@@ -3,8 +3,8 @@
 Package {
     name: "carnage.awslc"
     version: "0.1.0"
-    caps: []
-    deps: [Dep { name: "carnage", caps: [] }]
+    caps: [.Random]
+    deps: [Dep { name: "carnage", caps: [.Random] }]
     ffi: Ffi {
         symbols: [
             "carnage_x25519",

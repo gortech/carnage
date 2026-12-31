@@ -1,6 +1,5 @@
 Package {
     name: "carnage"
     version: "0.1.0"
-    caps: []
-    test_caps: [.Random]
+    caps: [.Random]
 }
