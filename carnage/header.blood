@@ -36,8 +36,7 @@ priv fn push_base64(mut out: Vec<u8>, bytes: [u8]) { out.push_bytes(std.enc.base
 priv fn arguments(line: [u8], mark: str) -> Vec<str> fails { Error } {
     if !line.starts_with(mark) { fail Error.Header }
     for c in line { if c < ' ' || c > '~' { fail Error.Header } }
-    // One space ends the mark, and one stands before each argument.
-    if std.bytes.count_byte(line, ' ') > MAX_ARGUMENTS + 1 { fail Error.Header }
+    if std.bytes.count_byte(line[mark.len()..], ' ') > MAX_ARGUMENTS { fail Error.Header }
     let text = std.text.from_utf8_slice(line[mark.len()..]) catch { std.Malformed { .. } => fail Error.Header }
     let args = text.split(" ")
     for arg in args { if arg.is_empty() { fail Error.Header } }
