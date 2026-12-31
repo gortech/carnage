@@ -53,9 +53,10 @@ pub fn TextReader.push(mut r: TextReader, text: [u8], mut out: std.bytes.Bytes) 
     let at: u64 = 0
     while at < text.len() {
         if r.place is .After {
-            r.count_blank(text[at])?
-            at += 1
-            continue
+            // Kept until the end, because a character can arrive in parts.
+            if r.line.len() + (text.len() - at) >= MAX_BLANK { fail Error.Armor }
+            r.line.push_bytes(text[at..])
+            return
         }
         let feed = text.find_byte(at, text.len(), '\n')
         if r.line.len() + (feed - at) > MAX_BLANK { fail Error.Armor }
@@ -66,9 +67,11 @@ pub fn TextReader.push(mut r: TextReader, text: [u8], mut out: std.bytes.Bytes) 
     }
 }
 
-priv fn TextReader.count_blank(mut r: TextReader, c: u8) fails { Error } {
-    r.blank += 1
-    if !std.text.is_ascii_space(c) || r.blank > MAX_BLANK { fail Error.Armor }
+/// Whether `bytes` are only white space, of any kind that Unicode knows.
+priv fn is_blank(bytes: [u8]) -> bool {
+    let text = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => return false }
+    for c in text.chars() { if !std.text.is_whitespace(c) { return false } }
+    true
 }
 
 priv fn TextReader.end_line(mut r: TextReader, mut out: std.bytes.Bytes) fails { Error } {
@@ -86,14 +89,12 @@ priv fn TextReader.read_line(mut r: TextReader, whole: [u8], mut out: std.bytes.
                 r.place = .Inside
                 return
             }
-            for c in whole { r.count_blank(c)? }
-            r.count_blank('\n')?
+            r.blank += whole.len() + 1
+            if r.blank > MAX_BLANK || !is_blank(whole) { fail Error.Armor }
         }
         .Inside | .AtEnd => {
             if std.bytes.eq(line, END_LINE) {
                 r.place = .After
-                // Not 0, because after the text form one byte less is allowed.
-                r.blank = 1
                 return
             }
             if r.place is .AtEnd || line.is_empty() || line.len() > COLUMNS { fail Error.Armor }
@@ -108,7 +109,7 @@ priv fn TextReader.read_line(mut r: TextReader, whole: [u8], mut out: std.bytes.
             out.truncate(start + len)
             if len < LINE_BYTES { r.place = .AtEnd }
         }
-        .After => {}
+        .After => { if !is_blank(whole) { fail Error.Armor } }
     }
 }
 
