@@ -44,8 +44,26 @@ test "anything that is not exactly a key is refused" {
     }
 }
 
+/// Letters with these values and a right checksum.
+priv fn letters(values: Vec<u8>) -> str {
+    let out = "x1"
+    let sum = mix_prefix("x")
+    for value in values {
+        sum = mix(sum, value)
+        push_letter(mut out, value.to_u32())
+    }
+    for _ in 0..6 { sum = mix(sum, 0) }
+    for shift in [25u32, 20, 15, 10, 5, 0] { push_letter(mut out, ((sum ^ 1) >> shift) & 31) }
+    out
+}
+
 test "Bech32 refuses leftover bits that are not zero" {
-    // Both have a right checksum. "a12uel5l" is an example of BIP 173.
+    assert from_bech32("x", letters([0, 4])) is .Some(_)
+    assert from_bech32("x", letters([0, 1])) is .None
+    assert from_bech32("x", letters([0, 0, 0])) is .None
+}
+
+test "Bech32 reads the examples of BIP 173 and what it wrote itself" {
     assert from_bech32("a", "a12uel5l") is .Some(_)
     assert from_bech32("abcdef", "abcdef1qpzry9x8gf2tvdw0s3jn54khce6mua7lmqqqxw") is .Some(_)
     assert from_bech32("split", "split1checkupstagehandshakeupstreamerranterredcaperred2y9e3w") is .Some(_)

@@ -1,0 +1,97 @@
+namespace carnage
+
+priv const BEGIN_LINE: str = "-----BEGIN AGE ENCRYPTED FILE-----"
+priv const END_LINE: str = "-----END AGE ENCRYPTED FILE-----"
+/// The most white space before the text form, and after it. The original age has the same limit.
+priv const MAX_BLANK: u64 = 1024
+
+/// Turns the bytes of a file into its text form.
+priv struct TextWriter {
+    /// Bytes that do not fill a line yet.
+    held: Vec<u8>
+}
+
+pub fn TextWriter.push(mut w: TextWriter, bytes: [u8], mut out: std.bytes.Bytes) {
+    for byte in bytes {
+        w.held.push(byte)
+        if w.held.len() == LINE_BYTES { w.write_line(mut out) }
+    }
+}
+
+priv fn TextWriter.write_line(mut w: TextWriter, mut out: std.bytes.Bytes) {
+    out.push_str(std.enc.base64_str(w.held, .Standard))
+    out.push_byte('\n')
+    w.held.clear()
+}
+
+pub fn TextWriter.finish(mut w: TextWriter, mut out: std.bytes.Bytes) {
+    if !w.held.is_empty() { w.write_line(mut out) }
+    out.push_str("$END_LINE\n")
+}
+
+@derive(Copy, Eq)
+priv enum TextReader.Place {
+    Before
+    Inside
+    /// After a short line, which must be the last one.
+    AtEnd
+    After
+}
+
+/// Turns the text form back into the bytes of the file.
+priv struct TextReader {
+    place: TextReader.Place = .Before
+    line: Vec<u8> = []
+    blank: u64 = 0
+}
+
+pub fn TextReader.push(mut r: TextReader, text: [u8], mut out: std.bytes.Bytes) fails { Error } {
+    for c in text {
+        if r.place is .After {
+            r.count_blank(c)?
+        } else if c == '\n' {
+            r.end_line(mut out)?
+        } else {
+            r.line.push(c)
+            if r.line.len() > MAX_BLANK { fail Error.Armor }
+        }
+    }
+}
+
+priv fn TextReader.count_blank(mut r: TextReader, c: u8) fails { Error } {
+    r.blank += 1
+    if !std.text.is_ascii_space(c) || r.blank > MAX_BLANK { fail Error.Armor }
+}
+
+priv fn TextReader.end_line(mut r: TextReader, mut out: std.bytes.Bytes) fails { Error } {
+    let line = std.mem.take(mut r.line)
+    if !line.is_empty() && line[line.len() - 1] == '\r' { line.truncate(line.len() - 1) }
+    match r.place {
+        .Before => {
+            if line.view_of() == std.bytes.of_str(BEGIN_LINE).view_of() {
+                r.place = .Inside
+                r.blank = 0
+                return
+            }
+            for c in line { r.count_blank(c)? }
+            r.count_blank('\n')?
+        }
+        .Inside | .AtEnd => {
+            if line.view_of() == std.bytes.of_str(END_LINE).view_of() {
+                r.place = .After
+                return
+            }
+            if r.place is .AtEnd || line.is_empty() || line.len() > COLUMNS { fail Error.Armor }
+            let bytes = std.enc.base64_decode_vec(line, .Standard) catch { std.Malformed { .. } => fail Error.Armor }
+            out.push_bytes(bytes)
+            if bytes.len() < LINE_BYTES { r.place = .AtEnd }
+        }
+        .After => {}
+    }
+}
+
+/// The last line may lack its line feed.
+pub fn TextReader.finish(mut r: TextReader, mut out: std.bytes.Bytes) fails { Error } {
+    if !r.line.is_empty() { r.end_line(mut out)? }
+    if !(r.place is .After) { fail Error.Armor }
+}

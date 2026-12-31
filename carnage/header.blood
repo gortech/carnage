@@ -1,0 +1,108 @@
+namespace carnage
+
+priv const VERSION_LINE: str = "age-encryption.org/v1"
+priv const COLUMNS: u64 = 64
+/// The bytes that fill a line of base64.
+priv const LINE_BYTES: u64 = 48
+
+/// The key of a file, wrapped for one recipient.
+priv struct Stanza {
+    kind: str
+    args: Vec<str>
+    body: Vec<u8>
+}
+
+priv struct Header {
+    stanzas: Vec<Stanza>
+    mac: Vec<u8>
+    /// How many bytes from the start the MAC covers.
+    signed: u64
+}
+
+/// Base64 without padding, exactly as an encoder writes it.
+priv fn from_base64(text: [u8]) -> Vec<u8> fails { Error } {
+    std.enc.base64_decode_vec(text, .StandardNoPad) catch { std.Malformed { .. } => fail Error.Header }
+}
+
+priv fn push_base64(mut out: Vec<u8>, bytes: [u8]) { out.push_bytes(std.enc.base64_str(bytes, .StandardNoPad)) }
+
+/// The arguments in a line after its `mark`, each at least one visible character long.
+priv fn arguments(line: [u8], mark: str) -> Vec<str> fails { Error } {
+    if !line.starts_with(mark) { fail Error.Header }
+    for c in line { if c < ' ' || c > '~' { fail Error.Header } }
+    let text = std.text.from_utf8_slice(line[mark.len()..]) catch { std.Malformed { .. } => fail Error.Header }
+    let args = text.split(" ")
+    for arg in args { if arg.is_empty() { fail Error.Header } }
+    args
+}
+
+/// The next line without its line feed. A line that does not end is refused.
+priv fn take_line(bytes: [u8], mut at: u64) -> [u8] from { bytes } fails { Error } {
+    let start = at
+    let end = bytes.find_byte(at, bytes.len(), '\n')
+    if end == bytes.len() { fail Error.Header }
+    at = end + 1
+    bytes[start..end]
+}
+
+/// Reads a header, which must fill `bytes`.
+pub fn Header.parse(bytes: [u8]) -> Header fails { Error } {
+    let at: u64 = 0
+    if take_line(bytes, mut at)? != std.bytes.of_str(VERSION_LINE).view_of() { fail Error.Header }
+    let stanzas: Vec<Stanza> = []
+    while true {
+        let start = at
+        let line = take_line(bytes, mut at)?
+        if line.starts_with("---") {
+            let args = arguments(line, "--- ")?
+            if args.len() != 1 || stanzas.is_empty() || at != bytes.len() { fail Error.Header }
+            let mac = from_base64(args[0])?
+            if mac.len() != 32 { fail Error.Header }
+            return Header { stanzas, mac, signed: start + 3 }
+        }
+        let args = arguments(line, "-> ")?
+        let body: Vec<u8> = []
+        while true {
+            let text = take_line(bytes, mut at)?
+            if text.len() > COLUMNS { fail Error.Header }
+            body.push_bytes(from_base64(text)?)
+            if text.len() < COLUMNS { break }
+        }
+        let kind = args[0].clone()
+        stanzas.push(Stanza { kind, args: args.slice(1, args.len()), body })
+    }
+    fail Error.Header
+}
+
+/// The header for these stanzas, with the MAC that `file_key` gives.
+priv fn write_header(stanzas: Vec<Stanza>, file_key: [u8]) -> Vec<u8> needs { Crypto } fails { Error } {
+    let out = std.bytes.of_str("$VERSION_LINE\n")
+    for stanza in stanzas {
+        out.push_bytes("-> ${stanza.kind}")
+        for arg in stanza.args { out.push_bytes(" $arg") }
+        out.push('\n')
+        let at: u64 = 0
+        // The last line is always shorter than the others, even if that makes it empty.
+        while at + LINE_BYTES <= stanza.body.len() {
+            push_base64(mut out, stanza.body.view_of()[at..at + LINE_BYTES])
+            out.push('\n')
+            at += LINE_BYTES
+        }
+        push_base64(mut out, stanza.body.view_of()[at..])
+        out.push('\n')
+    }
+    out.push_bytes("---")
+    let mac = header_mac(file_key, out)?
+    out.push(' ')
+    push_base64(mut out, mac)
+    out.push('\n')
+    out
+}
+
+priv fn header_mac(file_key: [u8], signed: [u8]) -> [u8; 32] needs { Crypto } fails { Error } {
+    try {
+        let key = hkdf(file_key, b"", b"header")?
+        defer std.mem.volatile_zero(mut key)
+        Crypto.hmac_sha256(key, signed)?
+    } catch { e => fail as_error(e) }
+}

@@ -57,7 +57,7 @@ priv fn post_quantum_public(seed: [u8]) -> Vec<u8> needs { Crypto } fails { Cryp
 /// X-Wing's shared secret from those of ML-KEM and X25519.
 priv fn combine(ml_kem: [u8; 32], x25519: [u8; 32], share: [u8], public: [u8]) -> [u8; 32] needs { Crypto } fails { Crypto.Error } {
     let input: Vec<u8> = Vec.with_capacity(134)
-    defer std.mem.volatile_zero(mut input.view_of_mut())
+    defer std.crypto.Wipe.wipe_in_place(mut input)
     input.push_bytes(ml_kem)
     input.push_bytes(x25519)
     input.push_bytes(share)

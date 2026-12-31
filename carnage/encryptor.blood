@@ -1,0 +1,101 @@
+namespace carnage
+
+/// How many bytes of a file are sealed together.
+priv const PIECE: u64 = 65_536
+priv const TAG: u64 = 16
+priv const FILE_NONCE: u64 = 16
+
+@derive(Copy, Eq, Show)
+pub enum Form {
+    Binary
+    /// Text between `-----BEGIN AGE ENCRYPTED FILE-----` and an end line, a third larger.
+    Text
+}
+
+/// Encrypts a file piece by piece. Every call adds what is ready to `out`, which the caller writes and
+/// clears as it likes. Without [[Encryptor.finish]] the file is cut off, and nobody can read its end.
+pub struct Encryptor {
+    priv key: [u8; 32]
+    priv count: u64
+    /// The start of the next piece. A full one waits here, because the last piece is sealed differently.
+    priv held: Vec<u8>
+    priv form: Form
+    priv text: TextWriter
+}
+
+/// Starts a file that each of `recipients` can open.
+pub fn Encryptor.start(recipients: [Recipient], form: Form, mut out: std.bytes.Bytes) -> Encryptor needs { Crypto, std.sys.Random } fails { Error } {
+    check_together(recipients)?
+    let long = random(FILE_KEY_LEN)?
+    defer std.mem.volatile_zero(mut long)
+    let file_key = long[..FILE_KEY_LEN]
+    let stanzas: Vec<Stanza> = []
+    for recipient in recipients { stanzas.push(wrap(recipient, file_key)?) }
+    let head = write_header(stanzas, file_key)?
+    let nonce = random(FILE_NONCE)?
+    let key = payload_key(file_key, nonce[..FILE_NONCE])?
+    head.push_bytes(nonce[..FILE_NONCE])
+    let encryptor = Encryptor { key, count: 0, held: [], form, text: TextWriter { held: [] } }
+    if form is .Text { out.push_str("$BEGIN_LINE\n") }
+    encryptor.write(head, mut out)
+    encryptor
+}
+
+priv fn payload_key(file_key: [u8], nonce: [u8]) -> [u8; 32] needs { Crypto } fails { Error } {
+    hkdf(file_key, nonce, b"payload") catch { e => fail as_error(e) }
+}
+
+/// The nonce of a piece: its number, and whether it is the last one.
+priv fn piece_nonce(count: u64, last: bool) -> [u8; 12] {
+    let nonce: [u8; 12] = [0u8; 12]
+    for i in 0u64..8 { nonce[10 - i] = ((count >> (8 * i)) & 0xff).to_u8() }
+    if last { nonce[11] = 1 }
+    nonce
+}
+
+priv fn Encryptor.write(mut e: Encryptor, bytes: [u8], mut out: std.bytes.Bytes) {
+    if e.form is .Text { TextWriter.push(mut e.text, bytes, mut out) } else { out.push_bytes(bytes) }
+}
+
+priv fn Encryptor.seal(mut e: Encryptor, plain: [u8], last: bool, mut out: std.bytes.Bytes) needs { Crypto } fails { Error } {
+    let sealed: Vec<u8> = Vec.filled(plain.len() + TAG, 0)
+    Crypto.seal(e.key, piece_nonce(e.count, last), plain, mut sealed.view_of_mut()) catch { cause => fail as_error(cause) }
+    e.count += 1
+    e.write(sealed, mut out)
+}
+
+/// Encrypts the next bytes of the file.
+pub fn Encryptor.push(mut e: Encryptor, plain: [u8], mut out: std.bytes.Bytes) needs { Crypto } fails { Error } {
+    let at: u64 = 0
+    while at < plain.len() {
+        if e.held.len() == PIECE {
+            let full = std.mem.take(mut e.held)
+            e.seal(full, false, mut out)?
+        }
+        if e.held.is_empty() && plain.len() - at > PIECE {
+            e.seal(plain[at..at + PIECE], false, mut out)?
+            at += PIECE
+            continue
+        }
+        let take = std.num.min(PIECE - e.held.len(), plain.len() - at)
+        e.held.push_bytes(plain[at..at + take])
+        at += take
+    }
+}
+
+/// Encrypts what is left and ends the file.
+pub fn Encryptor.finish(move e: Encryptor, mut out: std.bytes.Bytes) needs { Crypto } fails { Error } {
+    let rest = std.mem.take(mut e.held)
+    e.seal(rest, true, mut out)?
+    std.mem.volatile_zero(mut e.key)
+    if e.form is .Text { TextWriter.finish(mut e.text, mut out) }
+}
+
+/// Encrypts `plain`, which is in memory as a whole. For a large file, see [[Encryptor]].
+pub fn encrypt(plain: [u8], recipients: [Recipient], form: Form = .Binary) -> Vec<u8> needs { Crypto, std.sys.Random } fails { Error } {
+    let out = std.bytes.Bytes.new()
+    let encryptor = Encryptor.start(recipients, form, mut out)?
+    encryptor.push(plain, mut out)?
+    Encryptor.finish(move encryptor, mut out)?
+    out.into_vec()
+}
