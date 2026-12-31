@@ -3,8 +3,8 @@ namespace carnage
 priv const X_WING_LABEL: str = r"\.//^\"
 priv const HPKE_VERSION: str = "HPKE-v1"
 priv const POST_QUANTUM_INFO: str = "age-encryption.org/mlkem768x25519"
-pub const POST_QUANTUM_PUBLIC_LEN: u64 = ML_KEM_PUBLIC_LEN + 32
-pub const POST_QUANTUM_SHARE_LEN: u64 = ML_KEM_CIPHER_LEN + 32
+priv const POST_QUANTUM_PUBLIC_LEN: u64 = ML_KEM_PUBLIC_LEN + 32
+priv const POST_QUANTUM_SHARE_LEN: u64 = ML_KEM_CIPHER_LEN + 32
 
 /// HKDF-SHA-256 with an output of 32 bytes, which needs only one round.
 priv fn hkdf(secret: [u8], salt: [u8], info: [u8]) -> [u8; 32] needs { Crypto } fails { Crypto.Error } {
@@ -37,7 +37,7 @@ priv fn PostQuantumKey.from_seed(seed: [u8]) -> PostQuantumKey needs { Crypto } 
     defer std.mem.volatile_zero(mut both)
     Crypto.shake256(seed, mut both)?
     let first: [u8; 64] = [0u8; 64]
-    for i in 0..64 { first[i] = both[i] }
+    let _ = std.slice.copy_bytes(mut first, both)
     PostQuantumKey { seed: first, x25519: array_32(both[64..]) }
 }
 
@@ -79,9 +79,7 @@ priv fn post_quantum_seal(public: [u8], ml_kem_random: [u8; 32], x25519_random: 
     share.push_bytes(ours)
     let (key, nonce) = hpke_key(shared)?
     defer std.mem.volatile_zero(mut key)
-    let sealed: Vec<u8> = Vec.filled(plain.len() + 16, 0)
-    Crypto.seal(key, nonce, plain, mut sealed.view_of_mut())?
-    (share, sealed)
+    (share, seal_vec(key, nonce, plain)?)
 }
 
 priv fn post_quantum_unseal(seed: [u8], share: [u8], sealed: [u8], mut plain: [u8]) needs { Crypto } fails { Crypto.Error } {
@@ -135,6 +133,6 @@ priv fn hpke_key(shared: [u8; 32]) -> ([u8; 32], [u8; 12]) needs { Crypto } fail
     let key = hpke_expand(secret, "key", context, 32)?
     let long = hpke_expand(secret, "base_nonce", context, 12)?
     let nonce: [u8; 12] = [0u8; 12]
-    for i in 0..12 { nonce[i] = long[i] }
+    let _ = std.slice.copy_bytes(mut nonce, long)
     (key, nonce)
 }

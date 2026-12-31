@@ -1,5 +1,7 @@
 namespace carnage
 
+/// What sealing adds to the length.
+priv const TAG: u64 = 16
 pub const SEED_LEN: u64 = 64
 pub const ML_KEM_PUBLIC_LEN: u64 = 1184
 pub const ML_KEM_CIPHER_LEN: u64 = 1088
@@ -47,7 +49,7 @@ pub layer Unaudited: Crypto {
         std.crypto.chacha20_poly1305_seal_into(key, nonce, b"", plain, mut out) catch { _ => fail Crypto.Error.Failed }
     }
     fn unseal(key: [u8; 32], nonce: [u8; 12], sealed: [u8], mut out: [u8]) fails { Crypto.Error } {
-        if sealed.len() < 16 { fail Crypto.Error.BadTag }
+        if sealed.len() < TAG { fail Crypto.Error.BadTag }
         std.crypto.chacha20_poly1305_open_into(key, nonce, b"", sealed, mut out) catch { _ => fail Crypto.Error.BadTag }
     }
     fn scrypt(password: [u8], salt: [u8], log_n: u8) -> [u8; 32] fails { Crypto.Error } {
@@ -69,4 +71,10 @@ pub layer Unaudited: Crypto {
 pub fn scrypt_memory(log_n: u8) -> u64 {
     if log_n > 40 { return 0 }
     ((1u64 << log_n.to_u64()) + 16) * 1024
+}
+
+priv fn seal_vec(key: [u8; 32], nonce: [u8; 12], plain: [u8]) -> Vec<u8> needs { Crypto } fails { Crypto.Error } {
+    let sealed: Vec<u8> = Vec.filled(plain.len() + TAG, 0)
+    Crypto.seal(key, nonce, plain, mut sealed.view_of_mut())?
+    sealed
 }

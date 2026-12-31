@@ -106,3 +106,13 @@ test "a passphrase must not be empty, and its work must be possible" {
         assert (try Recipient.from_passphrase("x")?.with_work(work)) is .Err(Error.WorkFactor { .. })
     }
 }
+
+layer ShortRandom: std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> { Vec.filled(n - 1, 7) }
+}
+
+test "too few random bytes give no key" {
+    provide { ShortRandom } {
+        assert (try Identity.new_x25519()) is .Err(Error.NoRandom)
+    }
+}

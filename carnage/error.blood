@@ -47,6 +47,6 @@ priv fn random(len: u64) -> [u8; 32] needs { std.sys.Random } fails { Error } {
 
 priv fn array_32(bytes: [u8]) -> [u8; 32] {
     let out: [u8; 32] = [0u8; 32]
-    for i in 0..bytes.len() { out[i] = bytes[i] }
+    let _ = std.slice.copy_bytes(mut out, bytes)
     out
 }

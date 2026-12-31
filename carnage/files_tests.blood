@@ -195,3 +195,21 @@ test "some white space may surround the text form, but not any amount" {
         assert (try decrypt(std.bytes.of_str("$text x"), [Identity.parse(secret)?])) is .Err(Error.Armor)
     }
 }
+
+test "a line of the text form that never ends does not fill the memory" {
+    provide { Unaudited } {
+        let decryptor = Decryptor.start([])
+        let out = std.bytes.Bytes.new()
+        let line: Vec<u8> = Vec.filled(MAX_BLANK, 'x')
+        decryptor.push(line, mut out)?
+        assert (try decryptor.push(b"x", mut out)) is .Err(Error.Armor)
+    }
+}
+
+test "a passphrase that opens files can also encrypt them" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let own = Identity.from_passphrase("right")?.with_limit(MAX_WORK_FACTOR)?
+        let file = encrypt(b"hello", [own.recipient()?.with_work(10)?])?
+        assert decrypt(file, [own])? == b"hello"
+    }
+}

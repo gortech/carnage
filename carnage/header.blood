@@ -48,7 +48,7 @@ priv fn take_line(bytes: [u8], mut at: u64) -> [u8] from { bytes } fails { Error
 /// Reads a header, which must fill `bytes`.
 pub fn Header.parse(bytes: [u8]) -> Header fails { Error } {
     let at: u64 = 0
-    if take_line(bytes, mut at)? != std.bytes.of_str(VERSION_LINE).view_of() { fail Error.Header }
+    if !std.bytes.eq(take_line(bytes, mut at)?, VERSION_LINE) { fail Error.Header }
     let stanzas: Vec<Stanza> = []
     while true {
         let start = at

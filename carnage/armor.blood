@@ -12,15 +12,20 @@ priv struct TextWriter {
 }
 
 pub fn TextWriter.push(mut w: TextWriter, bytes: [u8], mut out: std.bytes.Bytes) {
-    for byte in bytes {
-        w.held.push(byte)
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = at + std.num.min(LINE_BYTES - w.held.len(), bytes.len() - at)
+        w.held.push_bytes(bytes[at..end])
+        at = end
         if w.held.len() == LINE_BYTES { w.write_line(mut out) }
     }
 }
 
 priv fn TextWriter.write_line(mut w: TextWriter, mut out: std.bytes.Bytes) {
-    out.push_str(std.enc.base64_str(w.held, .Standard))
-    out.push_byte('\n')
+    let start = out.len()
+    let end = start + std.enc.base64_encoded_len(w.held.len(), .Standard)
+    out.resize(end + 1, '\n')
+    std.enc.base64_encode_into(w.held, .Standard, mut out.slice_mut(start, end))
     w.held.clear()
 }
 
@@ -46,15 +51,19 @@ priv struct TextReader {
 }
 
 pub fn TextReader.push(mut r: TextReader, text: [u8], mut out: std.bytes.Bytes) fails { Error } {
-    for c in text {
+    let at: u64 = 0
+    while at < text.len() {
         if r.place is .After {
-            r.count_blank(c)?
-        } else if c == '\n' {
-            r.end_line(mut out)?
-        } else {
-            r.line.push(c)
-            if r.line.len() > MAX_BLANK { fail Error.Armor }
+            r.count_blank(text[at])?
+            at += 1
+            continue
         }
+        let feed = text.find_byte(at, text.len(), '\n')
+        if r.line.len() + (feed - at) > MAX_BLANK { fail Error.Armor }
+        r.line.push_bytes(text[at..feed])
+        if feed == text.len() { return }
+        at = feed + 1
+        r.end_line(mut out)?
     }
 }
 
@@ -66,9 +75,15 @@ priv fn TextReader.count_blank(mut r: TextReader, c: u8) fails { Error } {
 priv fn TextReader.end_line(mut r: TextReader, mut out: std.bytes.Bytes) fails { Error } {
     let line = std.mem.take(mut r.line)
     if !line.is_empty() && line[line.len() - 1] == '\r' { line.truncate(line.len() - 1) }
+    r.read_line(line, mut out)?
+    line.clear()
+    r.line = line
+}
+
+priv fn TextReader.read_line(mut r: TextReader, line: [u8], mut out: std.bytes.Bytes) fails { Error } {
     match r.place {
         .Before => {
-            if line.view_of() == std.bytes.of_str(BEGIN_LINE).view_of() {
+            if std.bytes.eq(line, BEGIN_LINE) {
                 r.place = .Inside
                 r.blank = 0
                 return
@@ -77,14 +92,21 @@ priv fn TextReader.end_line(mut r: TextReader, mut out: std.bytes.Bytes) fails {
             r.count_blank('\n')?
         }
         .Inside | .AtEnd => {
-            if line.view_of() == std.bytes.of_str(END_LINE).view_of() {
+            if std.bytes.eq(line, END_LINE) {
                 r.place = .After
                 return
             }
             if r.place is .AtEnd || line.is_empty() || line.len() > COLUMNS { fail Error.Armor }
-            let bytes = std.enc.base64_decode_vec(line, .Standard) catch { std.Malformed { .. } => fail Error.Armor }
-            out.push_bytes(bytes)
-            if bytes.len() < LINE_BYTES { r.place = .AtEnd }
+            let start = out.len()
+            out.resize(start + LINE_BYTES, 0)
+            let len = std.enc.base64_decode_into(line, .Standard, mut out.slice_mut(start, out.len())) catch {
+                std.Malformed { .. } => {
+                    out.truncate(start)
+                    fail Error.Armor
+                }
+            }
+            out.truncate(start + len)
+            if len < LINE_BYTES { r.place = .AtEnd }
         }
         .After => {}
     }

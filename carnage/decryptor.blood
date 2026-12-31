@@ -57,7 +57,6 @@ pub fn Decryptor.push(mut d: Decryptor, bytes: [u8], mut out: std.bytes.Bytes) n
 pub fn Decryptor.finish(move d: Decryptor, mut out: std.bytes.Bytes) needs { Crypto } fails { Error } {
     if d.failed is .Some(e) { fail e }
     defer std.mem.volatile_zero(mut d.key)
-    if d.place is .Start { fail Error.Header }
     if d.form is .Text {
         let binary = std.bytes.Bytes.new()
         TextReader.finish(mut d.text, mut binary)?

@@ -18,6 +18,7 @@ here() { sed "s|url: \"https://github.com/gortech/carnage\", branch: \"main\"|ur
 
 mkdir "$work/hello" "$work/pure"
 block 1 | here >"$work/hello/package.blood"
+test "$(grep -c "rev: \"$rev\"" "$work/hello/package.blood")" -eq 2
 block 2 >"$work/hello/main.blood"
 cd "$work/hello"
 blood pkg lock
@@ -48,5 +49,6 @@ age -r "$public" -o theirs.age plain
 cmp copy plain
 head -c 200000 theirs.age >cut.age
 if ./file decrypt key.txt cut.age cut 2>/dev/null; then echo "a file that is cut off was opened" >&2; exit 1; fi
-test ! -e cut && test ! -e cut.part
+test ! -e cut
+test ! -e cut.part
 echo "ok"
