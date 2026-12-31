@@ -25,6 +25,15 @@ test "a post-quantum file needs ML-KEM only from the one who has such a key" {
     }
 }
 
+test "a post-quantum key whose X25519 half belongs to nobody is refused" {
+    provide { std.sys.Host, carnage.awslc.Sys, carnage.awslc.Live } {
+        // 1,216 bytes of zeros, and their checksum.
+        let zeros = std.text.from_utf8(Vec.filled(1_946, 'q'))?
+        let key = carnage.Recipient.parse("age1pq1${zeros}tn9x8d")?
+        assert (try carnage.encrypt(b"hello", [key])) is .Err(carnage.Error.BadKey)
+    }
+}
+
 test "no two post-quantum files share what they send to the key's owner" {
     provide { std.sys.Host, carnage.awslc.Sys, carnage.awslc.Live } {
         let to = carnage.Recipient.parse(PUBLIC)?

@@ -152,7 +152,7 @@ priv fn Decryptor.take_binary(mut d: Decryptor, bytes: [u8], mut out: std.bytes.
 
 priv fn Decryptor.open_header(mut d: Decryptor) needs { Crypto } fails { Error } {
     let bytes = std.mem.take(mut d.held)
-    let header = Header.parse(bytes)?
+    let header = parse_header(bytes)?
     let identities = std.mem.take(mut d.identities)
     d.file_key = find_file_key(identities, header.stanzas)?
     if !std.crypto.ct_eq(header_mac(d.file_key, bytes.view_of()[..header.signed])?, header.mac) { fail Error.HeaderChanged }

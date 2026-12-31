@@ -2,7 +2,8 @@ namespace carnage
 
 priv const BEGIN_LINE: str = "-----BEGIN AGE ENCRYPTED FILE-----"
 priv const END_LINE: str = "-----END AGE ENCRYPTED FILE-----"
-/// The most white space before the text form, and after it. The original age has the same limit.
+/// The most white space before the text form, in bytes. After it, one less. The age command has the same
+/// limits.
 priv const MAX_BLANK: u64 = 1024
 
 priv struct TextWriter {
@@ -72,26 +73,27 @@ priv fn TextReader.count_blank(mut r: TextReader, c: u8) fails { Error } {
 
 priv fn TextReader.end_line(mut r: TextReader, mut out: std.bytes.Bytes) fails { Error } {
     let line = std.mem.take(mut r.line)
-    if !line.is_empty() && line[line.len() - 1] == '\r' { line.truncate(line.len() - 1) }
     r.read_line(line, mut out)?
     line.clear()
     r.line = line
 }
 
-priv fn TextReader.read_line(mut r: TextReader, line: [u8], mut out: std.bytes.Bytes) fails { Error } {
+priv fn TextReader.read_line(mut r: TextReader, whole: [u8], mut out: std.bytes.Bytes) fails { Error } {
+    let line = if whole.ends_with("\r") { whole[..whole.len() - 1] } else { whole }
     match r.place {
         .Before => {
             if std.bytes.eq(line, BEGIN_LINE) {
                 r.place = .Inside
-                r.blank = 0
                 return
             }
-            for c in line { r.count_blank(c)? }
+            for c in whole { r.count_blank(c)? }
             r.count_blank('\n')?
         }
         .Inside | .AtEnd => {
             if std.bytes.eq(line, END_LINE) {
                 r.place = .After
+                // Not 0, because after the text form one byte less is allowed.
+                r.blank = 1
                 return
             }
             if r.place is .AtEnd || line.is_empty() || line.len() > COLUMNS { fail Error.Armor }

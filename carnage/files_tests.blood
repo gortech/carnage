@@ -190,11 +190,14 @@ test "some white space may surround the text form, but not any amount" {
         let key = Identity.new_x25519()?
         let text = std.text.from_utf8(encrypt(b"hello", [key.recipient()?], .Text)?)?
         let secret = key.reveal()?
-        let some = std.text.from_utf8(Vec.filled(1_000, '\n'))?
-        let many = std.text.from_utf8(Vec.filled(1_025, '\n'))?
-        assert decrypt(std.bytes.of_str("$some$text$some"), [Identity.parse(secret)?])? == b"hello"
-        assert (try decrypt(std.bytes.of_str("$many$text"), [Identity.parse(secret)?])) is .Err(Error.Armor)
-        assert (try decrypt(std.bytes.of_str("$text$many"), [Identity.parse(secret)?])) is .Err(Error.Armor)
+        // How often each line end may stand before the text and after it: 1,024 bytes, and one less.
+        for (end, before, after) in [("\n", 1_024u64, 1_023u64), ("\r\n", 512u64, 511u64)] {
+            let most = std.text.join(Vec.filled(before, end.clone()), "")
+            let rest = std.text.join(Vec.filled(after, end.clone()), "")
+            assert decrypt(std.bytes.of_str("$most$text$rest"), [Identity.parse(secret)?])? == b"hello"
+            assert (try decrypt(std.bytes.of_str("$end$most$text"), [Identity.parse(secret)?])) is .Err(Error.Armor)
+            assert (try decrypt(std.bytes.of_str("$text$rest$end"), [Identity.parse(secret)?])) is .Err(Error.Armor)
+        }
         assert (try decrypt(std.bytes.of_str("$text x"), [Identity.parse(secret)?])) is .Err(Error.Armor)
     }
 }
@@ -255,7 +258,7 @@ test "after a failure, no file can leave out a piece" {
 fn fresh_parts(own: Identity) -> (Vec<u8>, str, Vec<u8>) needs { Crypto, std.sys.Random } fails { Error } {
     let file = encrypt(b"", [own.recipient()?.with_work(1)?])?
     let signed = file.len() - TAG - FILE_NONCE
-    let header = Header.parse(file.view_of()[..signed])?
+    let header = parse_header(file.view_of()[..signed])?
     let file_key = find_file_key([own.clone()], header.stanzas)?
     (file_key.to_vec(), header.stanzas[0].args[0].clone(), file.view_of()[signed..signed + FILE_NONCE].to_vec())
 }
