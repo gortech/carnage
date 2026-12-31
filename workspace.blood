@@ -1,0 +1,4 @@
+Workspace {
+    members: ["carnage", "carnage/awslc"]
+    toolchain: "0.0.28"
+}
