@@ -1,0 +1,294 @@
+namespace carnage
+
+fn some_bytes(len: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(len)
+    for i in 0..len { out.push((i * 31 % 253).to_u8()) }
+    out
+}
+
+/// Decrypts in steps, and gives the failure and everything that came out before it.
+fn open_in_steps(file: [u8], step: u64, move identities: Vec<Identity>) -> (Option<Error>, Vec<u8>) needs { Crypto } {
+    let out = std.bytes.Bytes.new()
+    let failure = try {
+        let d = Decryptor.start(move identities)
+        let at: u64 = 0
+        while at < file.len() {
+            let end = std.num.min(at + step, file.len())
+            d.push(file[at..end], mut out)?
+            assert d.held.len() < SEALED_PIECE
+            at = end
+        }
+        Decryptor.finish(move d, mut out)?
+        Option<Error>.None
+    } catch { e => .Some(e) }
+    (failure, out.into_vec())
+}
+
+test "every length around the borders of a piece comes back, in both forms" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let key = Identity.new_x25519()?
+        let recipients = [key.recipient()?]
+        for len in [0u64, 1, 47, 48, 49, PIECE - 1, PIECE, PIECE + 1, 2 * PIECE - 1, 2 * PIECE, 2 * PIECE + 1] {
+            let plain = some_bytes(len)
+            for form in [Form.Binary, Form.Text] {
+                let file = encrypt(plain, recipients, form)?
+                assert decrypt(file, [Identity.parse(key.reveal()?)?])? == plain
+                for step in [1_000u64, SEALED_PIECE] {
+                    let (failure, out) = open_in_steps(file, step, [Identity.parse(key.reveal()?)?])
+                    assert failure is .None
+                    assert out == plain
+                }
+            }
+        }
+    }
+}
+
+test "a file encrypted in small steps is one that opens" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let key = Identity.new_x25519()?
+        let plain = some_bytes(2 * PIECE)
+        for step in [1u64, 1_000, PIECE] {
+            let out = std.bytes.Bytes.new()
+            let e = Encryptor.start([key.recipient()?], .Binary, mut out)?
+            let at: u64 = 0
+            while at < plain.len() {
+                let end = std.num.min(at + step, plain.len())
+                e.push(plain.view_of()[at..end], mut out)?
+                assert e.held.len() <= PIECE
+                at = end
+            }
+            Encryptor.finish(move e, mut out)?
+            assert decrypt(out, [Identity.parse(key.reveal()?)?])? == plain
+        }
+    }
+}
+
+test "a file that is cut off or changed gives its genuine start, and then a failure" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let key = Identity.new_x25519()?
+        let secret = key.reveal()?
+        let plain = some_bytes(3 * PIECE)
+        let file = encrypt(plain, [key.recipient()?])?
+        let start = file.len() - 3 * SEALED_PIECE
+        // After the second piece, in the middle of it, and one byte before the end.
+        for (cut, whole) in [(start + 2 * SEALED_PIECE, 2u64), (start + SEALED_PIECE + 500, 1u64), (file.len() - 1, 2u64)] {
+            let (failure, out) = open_in_steps(file.view_of()[..cut], 10_000, [Identity.parse(secret)?])
+            assert failure is .Some(Error.Payload)
+            assert out.view_of() == plain.view_of()[..whole * PIECE]
+        }
+        for at in [start, start + SEALED_PIECE + 3, file.len() - 1] {
+            let changed = file.clone()
+            changed[at] = changed[at] ^ 4
+            let (failure, out) = open_in_steps(changed, 10_000, [Identity.parse(secret)?])
+            assert failure is .Some(Error.Payload)
+            assert out.view_of() == plain.view_of()[..(at - start) / SEALED_PIECE * PIECE]
+        }
+        // Whoever has the whole file in memory gets nothing at all.
+        assert (try decrypt(file.view_of()[..file.len() - 1], [Identity.parse(secret)?])) is .Err(Error.Payload)
+    }
+}
+
+test "after a failure every call fails, and gives nothing more" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let key = Identity.new_x25519()?
+        let file = encrypt(some_bytes(PIECE), [key.recipient()?])?
+        let out = std.bytes.Bytes.new()
+        let d = Decryptor.start([Identity.parse(key.reveal()?)?])
+        // A full last piece leaves nothing behind that could make the later calls fail by itself.
+        d.push(file, mut out)?
+        assert (try d.push(b"x", mut out)) is .Err(Error.Payload)
+        assert (try d.push(b"", mut out)) is .Err(Error.Payload)
+        assert (try Decryptor.finish(move d, mut out)) is .Err(Error.Payload)
+        assert out.len() == PIECE
+    }
+}
+
+test "a header without an end does not fill the memory" {
+    provide { Unaudited } {
+        let d = Decryptor.start([])
+        let out = std.bytes.Bytes.new()
+        let line: Vec<u8> = Vec.filled(1_000_000, 'x')
+        d.push(b"age-encryption.org/v1\n-> ", mut out)?
+        let refused = false
+        for _ in 0..20 {
+            if (try d.push(line, mut out)) is .Err(e) {
+                assert e is .Header
+                refused = true
+            }
+            assert d.held.len() <= MAX_HEADER
+        }
+        assert refused
+    }
+}
+
+fn started(recipients: [Recipient]) -> Vec<u8> needs { Crypto, std.sys.Random } fails { Error } {
+    let out = std.bytes.Bytes.new()
+    errdefer assert out.is_empty()
+    let _ = Encryptor.start(recipients, .Text, mut out)?
+    out.into_vec()
+}
+
+test "recipients that cannot stand together are refused before anything is written" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let x25519 = Identity.new_x25519()?.recipient()?
+        let post_quantum = Recipient { kind: .PostQuantum, key: std.Redacted.new(some_bytes(POST_QUANTUM_PUBLIC_LEN)) }
+        let passphrase = Recipient.from_passphrase("x")?.with_work(1)?
+        assert (try started([])) is .Err(Error.NoRecipients)
+        assert (try started([x25519.clone(), post_quantum.clone()])) is .Err(Error.MixedRecipients)
+        assert (try started([post_quantum.clone(), x25519.clone()])) is .Err(Error.MixedRecipients)
+        assert (try started([passphrase.clone(), x25519.clone()])) is .Err(Error.MixedRecipients)
+        assert (try started([passphrase.clone(), passphrase.clone()])) is .Err(Error.MixedRecipients)
+        assert (try started([post_quantum])) is .Err(Error.Unsupported)
+        // A public key of zeros belongs to no secret key.
+        let zeros: Vec<u8> = Vec.filled(32, 0)
+        assert (try started([Recipient.parse(bech32("age", zeros))?])) is .Err(Error.BadKey)
+    }
+}
+
+test "a passphrase opens its file, and only within the allowed work" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let file = encrypt(b"hello", [Recipient.from_passphrase("right")?.with_work(10)?])?
+        assert decrypt(file, [Identity.from_passphrase("right")?])? == b"hello"
+        assert (try decrypt(file, [Identity.from_passphrase("wrong")?])) is .Err(Error.NoMatch)
+        assert decrypt(file, [Identity.from_passphrase("wrong")?, Identity.from_passphrase("right")?])? == b"hello"
+        assert (try decrypt(file, [Identity.from_passphrase("right")?.with_limit(9)?])) is .Err(Error.WorkFactor { asked: 10, limit: 9 })
+        assert decrypt(file, [Identity.from_passphrase("right")?.with_limit(10)?])? == b"hello"
+        assert (try decrypt(file, [Identity.new_x25519()?])) is .Err(Error.NoMatch)
+        assert (try decrypt(file, [])) is .Err(Error.NoMatch)
+    }
+}
+
+test "by default no file may ask for more work than age itself uses" {
+    provide { Unaudited } {
+        let head = "age-encryption.org/v1\n-> scrypt rF0/NwblUHHTpgQgRpe5CQ 19\n${std.enc.base64_str(some_bytes(32), .StandardNoPad)}\n--- ${std.enc.base64_str(some_bytes(32), .StandardNoPad)}\n"
+        assert (try decrypt(std.bytes.of_str(head), [Identity.from_passphrase("x")?])) is .Err(Error.WorkFactor { asked: 19, limit: 18 })
+    }
+}
+
+test "a key that opens the file wins over one that this cryptography cannot use" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let post_quantum = Identity.new_post_quantum()?.reveal()?
+        let own = Identity.new_x25519()?
+        let file_key: [u8; 16] = [7u8; 16]
+        // Nobody can make such a file with this library, but others can.
+        let foreign = Stanza { kind: "mlkem768x25519", args: [std.enc.base64_str(some_bytes(POST_QUANTUM_SHARE_LEN), .StandardNoPad)], body: some_bytes(32) }
+        let both: Vec<Stanza> = [foreign, wrap(own.recipient()?, file_key)?]
+        assert (try find_file_key([Identity.parse(post_quantum)?, Identity.new_x25519()?], both)) is .Err(Error.Unsupported)
+        assert find_file_key([Identity.parse(post_quantum)?, own], both)? == file_key
+    }
+}
+
+test "a header without recipients is refused" {
+    provide { Unaudited } {
+        let file = "$VERSION_LINE\n--- ${std.enc.base64_str(some_bytes(32), .StandardNoPad)}\n"
+        assert (try decrypt(std.bytes.of_str(file), [])) is .Err(Error.Header)
+    }
+}
+
+test "some white space may surround the text form, but not any amount" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let key = Identity.new_x25519()?
+        let text = std.text.from_utf8(encrypt(b"hello", [key.recipient()?], .Text)?)?
+        let secret = key.reveal()?
+        // How often each line end may stand before the text and after it: 1,024 bytes, and one less.
+        for (end, before, after) in [("\n", 1_024u64, 1_023u64), ("\r\n", 512u64, 511u64)] {
+            let most = std.text.join(Vec.filled(before, end.clone()), "")
+            let rest = std.text.join(Vec.filled(after, end.clone()), "")
+            assert decrypt(std.bytes.of_str("$most$text$rest"), [Identity.parse(secret)?])? == b"hello"
+            assert (try decrypt(std.bytes.of_str("$end$most$text"), [Identity.parse(secret)?])) is .Err(Error.Armor)
+            assert (try decrypt(std.bytes.of_str("$text$rest$end"), [Identity.parse(secret)?])) is .Err(Error.Armor)
+        }
+        assert (try decrypt(std.bytes.of_str("$text x"), [Identity.parse(secret)?])) is .Err(Error.Armor)
+    }
+}
+
+test "a line of the text form that never ends does not fill the memory" {
+    provide { Unaudited } {
+        let decryptor = Decryptor.start([])
+        let out = std.bytes.Bytes.new()
+        let line: Vec<u8> = Vec.filled(MAX_BLANK, 'x')
+        decryptor.push(line, mut out)?
+        assert (try decryptor.push(b"x", mut out)) is .Err(Error.Armor)
+    }
+}
+
+test "a passphrase that opens files can also encrypt them" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let own = Identity.from_passphrase("right")?.with_limit(MAX_WORK_FACTOR)?
+        let file = encrypt(b"hello", [own.recipient()?.with_work(10)?])?
+        assert decrypt(file, [own])? == b"hello"
+    }
+}
+
+/// Fails once, for the first piece: the call before it seals the file key.
+layer FailsOnce(calls: std.sync.Atomic<u64>): Crypto needs { Crypto } {
+    fn seal(key: [u8; 32], nonce: [u8; 12], plain: [u8], mut out: [u8]) fails { Crypto.Error } {
+        if calls.fetch_add(1, .Relaxed) == 1 { fail Crypto.Error.Failed }
+        Crypto.seal(key, nonce, plain, mut out)?
+    }
+    fn x25519(secret: [u8; 32], public: [u8; 32]) -> [u8; 32] fails { Crypto.Error } { Crypto.x25519(secret, public)? }
+    fn hmac_sha256(key: [u8], data: [u8]) -> [u8; 32] fails { Crypto.Error } { Crypto.hmac_sha256(key, data)? }
+    fn unseal(_key: [u8; 32], _nonce: [u8; 12], _sealed: [u8], mut _out: [u8]) fails { Crypto.Error } { fail .Unsupported }
+    fn scrypt(_password: [u8], _salt: [u8], _log_n: u8) -> [u8; 32] fails { Crypto.Error } { fail .Unsupported }
+    fn sha3_256(_data: [u8]) -> [u8; 32] fails { Crypto.Error } { fail .Unsupported }
+    fn shake256(_data: [u8], mut _out: [u8]) fails { Crypto.Error } { fail .Unsupported }
+    fn ml_kem_public(_seed: [u8]) -> Vec<u8> fails { Crypto.Error } { fail .Unsupported }
+    fn ml_kem_wrap(_public: [u8], _random: [u8; 32]) -> (Vec<u8>, [u8; 32]) fails { Crypto.Error } { fail .Unsupported }
+    fn ml_kem_unwrap(_seed: [u8], _cipher: [u8]) -> [u8; 32] fails { Crypto.Error } { fail .Unsupported }
+}
+
+test "after a failure, no file can leave out a piece" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let to = Identity.new_x25519()?.recipient()?
+        provide { FailsOnce(std.sync.Atomic.new(0u64)) } {
+            let out = std.bytes.Bytes.new()
+            let encryptor = Encryptor.start([to], .Binary, mut out)?
+            let written = out.len()
+            let plain = some_bytes(2 * PIECE)
+            assert (try encryptor.push(plain, mut out)) is .Err(Error.Crypto)
+            assert (try encryptor.push(plain, mut out)) is .Err(Error.Crypto)
+            assert (try Encryptor.finish(move encryptor, mut out)) is .Err(Error.Crypto)
+            assert out.len() == written
+        }
+    }
+}
+
+/// The parts of an empty file that must be new every time: its file key, the share or salt, and the
+/// nonce of its contents.
+fn fresh_parts(own: Identity) -> (Vec<u8>, str, Vec<u8>) needs { Crypto, std.sys.Random } fails { Error } {
+    let file = encrypt(b"", [own.recipient()?.with_work(1)?])?
+    let signed = file.len() - TAG - FILE_NONCE
+    let header = parse_header(file.view_of()[..signed])?
+    let file_key = find_file_key([own.clone()], header.stanzas)?
+    (file_key.to_vec(), header.stanzas[0].args[0].clone(), file.view_of()[signed..signed + FILE_NONCE].to_vec())
+}
+
+test "no two files share a key, a share, a salt or a nonce" {
+    provide { Unaudited, std.sys.Random.Live } {
+        for own in [Identity.new_x25519()?, Identity.from_passphrase("x")?] {
+            let (key, share, nonce) = fresh_parts(own)?
+            let (other_key, other_share, other_nonce) = fresh_parts(own)?
+            assert key != other_key
+            assert share != other_share
+            assert nonce != other_nonce
+        }
+    }
+}
+
+test "a file has at most as many recipients as age allows" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let own = Identity.new_x25519()?
+        let most = Vec.filled(MAX_RECIPIENTS, own.recipient()?)
+        let file = encrypt(b"hello", most)?
+        assert decrypt(file, [own.clone()])? == b"hello"
+        most.push(own.recipient()?)
+        assert (try encrypt(b"hello", most)) is .Err(Error.TooManyRecipients)
+        let file_key: [u8; 16] = [7u8; 16]
+        let stanzas = Vec.filled(MAX_RECIPIENTS + 1, wrap(own.recipient()?, file_key)?)
+        // Room for a nonce and a last piece, so that without the limit this would be a Payload failure.
+        let contents: [u8; 32] = [0u8; 32]
+        let crowded = write_header(stanzas, file_key)?
+        crowded.push_bytes(contents)
+        assert (try decrypt(crowded, [own])) is .Err(Error.Header)
+    }
+}

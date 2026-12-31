@@ -1,0 +1,10 @@
+/// Encrypts and decrypts a file of any size without loading it as a whole.
+Package {
+    name: "file"
+    entry: "file.main"
+    caps: [.Env, .Fs, .Random, .Stdio]
+    deps: [
+        Dep { name: "carnage", caps: [.Random] }
+        Dep { name: "carnage.awslc", caps: [.Random], allow_ffi: true }
+    ]
+}

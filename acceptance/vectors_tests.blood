@@ -1,0 +1,121 @@
+namespace acceptance
+
+const FOLDER: str = "acceptance/testkit"
+
+/// One of the official test files: what must happen, and the file itself.
+struct Vector {
+    name: str
+    expect: str
+    hash: str = ""
+    keys: Vec<str> = []
+    passphrases: Vec<str> = []
+    file: Vec<u8> = []
+}
+
+fn Vector.read(name: str) -> Vector needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.compress.deflate.Error } {
+    let bytes = std.sys.Fs.read("$FOLDER/$name")?
+    let vector = Vector { name: name.clone(), expect: "" }
+    let compressed = false
+    let at: u64 = 0
+    while at < bytes.len() {
+        let start = at
+        let end = std.bytes.next_line(bytes, mut at)
+        if start == end { break }
+        let line = std.text.from_utf8_slice(bytes.view_of()[start..end])?
+        let field = std.text.split_once(line, ": ") catch { NotFound => fail std.Malformed { at: start } }
+        let value = field.after.clone()
+        match field.before {
+            "expect" => { vector.expect = value }
+            "payload" => { vector.hash = value }
+            "identity" => { vector.keys.push(value) }
+            "passphrase" => { vector.passphrases.push(value) }
+            "compressed" => { compressed = value == "zlib" }
+            "file key" | "comment" | "armored" => {}
+            _ => fail std.Malformed { at: start },
+        }
+    }
+    vector.file = if compressed { std.compress.deflate.inflate_zlib(bytes.view_of()[at..], std.compress.deflate.Options { max_out: 100_000_000 })? } else { bytes.view_of()[at..].to_vec() }
+    vector
+}
+
+fn Vector.identities(vector: Vector) -> Vec<carnage.Identity> fails { carnage.Error } {
+    let out: Vec<carnage.Identity> = []
+    for key in vector.keys { out.push(carnage.Identity.parse(key)?) }
+    for passphrase in vector.passphrases { out.push(carnage.Identity.from_passphrase(passphrase)?) }
+    out
+}
+
+/// What happened to a file, in the words of the test files, and all bytes that came out before.
+fn outcome(vector: Vector, step: u64) -> (str, Vec<u8>) needs { carnage.Crypto } {
+    let out = std.bytes.Bytes.new()
+    let result = try {
+        let decryptor = carnage.Decryptor.start(vector.identities()?)
+        let at: u64 = 0
+        while at < vector.file.len() {
+            let end = std.num.min(at + step, vector.file.len())
+            decryptor.push(vector.file.view_of()[at..end], mut out)?
+            at = end
+        }
+        carnage.Decryptor.finish(move decryptor, mut out)?
+        "success"
+    } catch {
+        carnage.Error.Armor => "armor failure",
+        // The files use this for a passphrase that needs too much work as well.
+        carnage.Error.Header | carnage.Error.WorkFactor { .. } => "header failure",
+        carnage.Error.NoMatch => "no match",
+        carnage.Error.HeaderChanged => "HMAC failure",
+        carnage.Error.Payload => "payload failure",
+        carnage.Error.Unsupported => "unsupported",
+        e => "$e",
+    }
+    (result, out.into_vec())
+}
+
+/// What went wrong, or nothing.
+fn mistake(vector: Vector, step: u64, expect: str) -> Option<str> needs { carnage.Crypto } {
+    let (result, plain) = outcome(vector, step)
+    if result != expect { return .Some("${vector.name}: $result, not $expect") }
+    if expect == vector.expect && vector.hash != "" && std.enc.hex_str(std.crypto.sha256(plain)) != vector.hash {
+        return .Some("${vector.name}: wrong contents, ${plain.len()} bytes")
+    }
+    .None
+}
+
+fn names() -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for entry in std.sys.Fs.list(FOLDER)? { out.push(entry.name.clone()) }
+    out
+}
+
+test "every official file gives the expected result with AWS-LC" {
+    provide { std.sys.Host, carnage.awslc.Sys, carnage.awslc.Live } {
+        let all = names()?
+        assert all.len() == 147
+        let mistakes: Vec<str> = []
+        for name in all {
+            let vector = Vector.read(name)?
+            if mistake(vector, vector.file.len() + 1, vector.expect) is .Some(m) { mistakes.push(m) }
+            // Small files also in small steps, so that every place where a step can end is tried.
+            if vector.file.len() < 20_000 {
+                for step in [1u64, 7] { if mistake(vector, step, vector.expect) is .Some(m) { mistakes.push("$m, in steps of $step") } }
+            }
+        }
+        assert std.text.join(mistakes, "\n") == ""
+    }
+}
+
+test "every official file gives the expected result with Blood's own cryptography, or needs ML-KEM" {
+    provide { std.sys.Host, carnage.Unaudited } {
+        let mistakes: Vec<str> = []
+        let without: Vec<str> = []
+        for name in names()? {
+            let vector = Vector.read(name)?
+            let .Some(m) = mistake(vector, vector.file.len() + 1, vector.expect) else { continue }
+            if mistake(vector, vector.file.len() + 1, "unsupported") is .None { without.push(name.clone()) } else { mistakes.push(m) }
+        }
+        assert std.text.join(mistakes, "\n") == ""
+        without.sort()
+        // Whatever is wrong with the shape of a file is found without ML-KEM.
+        assert std.text.join(without, " ") == "armor_hybrid hybrid hybrid_and_x25519 hybrid_bad_tag hybrid_currupted_enc_mlkem hybrid_currupted_enc_x25519 hybrid_grease hybrid_identity hybrid_low_order hybrid_multiple_recipients hybrid_no_match"
+    }
+}

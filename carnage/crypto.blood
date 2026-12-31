@@ -1,0 +1,95 @@
+namespace carnage
+
+/// What sealing adds to the length.
+priv const TAG: u64 = 16
+pub const SEED_LEN: u64 = 64
+pub const ML_KEM_PUBLIC_LEN: u64 = 1184
+pub const ML_KEM_CIPHER_LEN: u64 = 1088
+
+@derive(Copy, Eq, Show)
+pub enum Crypto.Error {
+    /// This cryptography does not have the operation.
+    Unsupported
+    /// The sealed bytes or their key are not the right ones.
+    BadTag
+    /// The other side's public key gives no secret at all.
+    LowOrder
+    Failed
+}
+
+/// The cryptography that everything here is built from. It has no default: a program installs
+/// [[Unaudited]], or `carnage.awslc.Live` from its own package.
+pub shareable service Crypto {
+    fn x25519(secret: [u8; 32], public: [u8; 32]) -> [u8; 32] fails { Crypto.Error }
+    fn hmac_sha256(key: [u8], data: [u8]) -> [u8; 32] fails { Crypto.Error }
+    /// ChaCha20-Poly1305 without additional data. `out` takes 16 bytes more than `plain`.
+    fn seal(key: [u8; 32], nonce: [u8; 12], plain: [u8], mut out: [u8]) fails { Crypto.Error }
+    /// `out` takes 16 bytes less than `sealed`, and holds only zeros after a failure.
+    fn unseal(key: [u8; 32], nonce: [u8; 12], sealed: [u8], mut out: [u8]) fails { Crypto.Error }
+    /// scrypt with a cost of 2^`log_n`, `r` 8 and `p` 1. Needs 1 KiB times 2^`log_n` of memory.
+    fn scrypt(password: [u8], salt: [u8], log_n: u8) -> [u8; 32] fails { Crypto.Error }
+    fn sha3_256(data: [u8]) -> [u8; 32] fails { Crypto.Error }
+    fn shake256(data: [u8], mut out: [u8]) fails { Crypto.Error }
+    /// The ML-KEM-768 public key that belongs to a seed of 64 bytes.
+    fn ml_kem_public(seed: [u8]) -> Vec<u8> fails { Crypto.Error }
+    /// A shared secret, and the ciphertext that gives it to the owner of `public`.
+    fn ml_kem_wrap(public: [u8], random: [u8; 32]) -> (Vec<u8>, [u8; 32]) fails { Crypto.Error }
+    /// A changed ciphertext gives another secret, not a failure.
+    fn ml_kem_unwrap(seed: [u8], cipher: [u8]) -> [u8; 32] fails { Crypto.Error }
+}
+
+/// Blood's own cryptography. It is unaudited, and it has no ML-KEM, so it cannot use post-quantum
+/// keys.
+pub layer Unaudited: Crypto {
+    fn x25519(secret: [u8; 32], public: [u8; 32]) -> [u8; 32] fails { Crypto.Error } {
+        std.crypto.x25519_shared(secret, public) catch { std.crypto.X25519Error.LowOrderPoint => fail Crypto.Error.LowOrder }
+    }
+    fn hmac_sha256(key: [u8], data: [u8]) -> [u8; 32] { std.crypto.hmac_sha256(key, data) }
+    fn seal(key: [u8; 32], nonce: [u8; 12], plain: [u8], mut out: [u8]) fails { Crypto.Error } {
+        std.crypto.chacha20_poly1305_seal_into(key, nonce, b"", plain, mut out) catch { _ => fail Crypto.Error.Failed }
+    }
+    fn unseal(key: [u8; 32], nonce: [u8; 12], sealed: [u8], mut out: [u8]) fails { Crypto.Error } {
+        if sealed.len() < TAG { fail Crypto.Error.BadTag }
+        std.crypto.chacha20_poly1305_open_into(key, nonce, b"", sealed, mut out) catch { _ => fail Crypto.Error.BadTag }
+    }
+    fn scrypt(password: [u8], salt: [u8], log_n: u8) -> [u8; 32] fails { Crypto.Error } {
+        let key: [u8; 32] = [0u8; 32]
+        try {
+            let params = std.crypto.ScryptParams.new(log_n, 8, 1, scrypt_memory(log_n))?
+            std.crypto.scrypt_into(password, salt, params, mut key)?
+        } catch { _ => fail Crypto.Error.Failed }
+        key
+    }
+    fn sha3_256(data: [u8]) -> [u8; 32] { std.crypto.sha3_256(data) }
+    fn shake256(data: [u8], mut out: [u8]) { std.crypto.shake256_into(data, mut out) }
+    fn ml_kem_public(_seed: [u8]) -> Vec<u8> fails { Crypto.Error } { fail .Unsupported }
+    fn ml_kem_wrap(_public: [u8], _random: [u8; 32]) -> (Vec<u8>, [u8; 32]) fails { Crypto.Error } { fail .Unsupported }
+    fn ml_kem_unwrap(_seed: [u8], _cipher: [u8]) -> [u8; 32] fails { Crypto.Error } { fail .Unsupported }
+}
+
+/// What scrypt may use: 1 KiB for each step of its cost, and a little for the rest.
+pub fn scrypt_memory(log_n: u8) -> u64 {
+    if log_n > 40 { return 0 }
+    ((1u64 << log_n.to_u64()) + 16) * 1024
+}
+
+priv fn seal_vec(key: [u8; 32], nonce: [u8; 12], plain: [u8]) -> Vec<u8> needs { Crypto } fails { Crypto.Error } {
+    let sealed: Vec<u8> = Vec.filled(plain.len() + TAG, 0)
+    Crypto.seal(key, nonce, plain, mut sealed.view_of_mut())?
+    sealed
+}
+
+/// 32 or fewer random bytes, filled up with zeros.
+priv fn random(len: u64) -> [u8; 32] needs { std.sys.Random } fails { Error } {
+    let bytes = std.sys.Random.bytes(len) catch { _ => fail Error.NoRandom }
+    if bytes.len() != len { fail Error.NoRandom }
+    let out = array_32(bytes)
+    std.crypto.Wipe.wipe_in_place(mut bytes)
+    out
+}
+
+priv fn array_32(bytes: [u8]) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    let _ = std.slice.copy_bytes(mut out, bytes)
+    out
+}

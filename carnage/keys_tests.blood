@@ -1,0 +1,118 @@
+namespace carnage
+
+// The examples in the format's description.
+const SECRET: str = "AGE-SECRET-KEY-1GFPYYSJZGFPYYSJZGFPYYSJZGFPYYSJZGFPYYSJZGFPYYSJZGFPQ4EGAEX"
+const PUBLIC: str = "age1zvkyg2lqzraa2lnjvqej32nkuu0ues2s82hzrye869xeexvn73equnujwj"
+const POST_QUANTUM_SECRET: str = "AGE-SECRET-KEY-PQ-1XX76JRALNLXDMEW0CRK45QMCCH4X06SE84UN3VPM33W6HWDX0H3SK3ZQFR"
+
+test "keys are read, written and turned into their public key" {
+    provide { Unaudited, std.sys.Random.Fixed } {
+        assert Identity.parse(SECRET)?.reveal()? == SECRET
+        assert Identity.parse(SECRET)?.recipient()?.to_text()? == PUBLIC
+        assert Recipient.parse(PUBLIC)?.to_text()? == PUBLIC
+        assert Identity.parse(POST_QUANTUM_SECRET)?.reveal()? == POST_QUANTUM_SECRET
+        let own = Identity.new_x25519()?
+        assert Identity.parse(own.reveal()?)?.recipient()?.to_text()? == own.recipient()?.to_text()?
+        assert Identity.new_post_quantum()?.reveal()?.starts_with("AGE-SECRET-KEY-PQ-1")
+        assert (try Identity.parse(POST_QUANTUM_SECRET)?.recipient()) is .Err(Error.Unsupported)
+    }
+}
+
+priv fn is_bad(text: str) -> bool {
+    (try Identity.parse(text)) is .Err(Error.BadKey) && (try Recipient.parse(text)) is .Err(Error.BadKey)
+}
+
+test "anything that is not exactly a key is refused" {
+    for text in ["", "1", "age1", "age", "AGE-SECRET-KEY-1", "AGE-SECRET-KEY-PQ-1", "age1é", "age1pq1", "ssh-ed25519 AAAA"] { assert is_bad(text) }
+    // Every single wrong letter, and every cut.
+    for i in 0..PUBLIC.len() {
+        let letter = if PUBLIC.byte(i) == 'q' { "p" } else { "q" }
+        assert is_bad("${PUBLIC[..i]}$letter${PUBLIC[i + 1..]}")
+        assert is_bad(PUBLIC[..i])
+    }
+    assert is_bad("$PUBLIC ")
+    assert is_bad(std.text.ascii_upper_str(PUBLIC))
+    assert is_bad(std.text.ascii_lower_str(SECRET))
+    assert is_bad("a${SECRET[1..]}")
+    // Right in every way but the length.
+    for len in [0u64, 31, 33] {
+        let bytes: Vec<u8> = Vec.filled(len, 1)
+        assert is_bad(bech32("age", bytes))
+        assert is_bad(std.text.ascii_upper_str(bech32("age-secret-key-", bytes)))
+        assert is_bad(std.text.ascii_upper_str(bech32("age-secret-key-pq-", bytes)))
+        assert is_bad(bech32("age1pq", bytes))
+    }
+}
+
+/// Letters with these values and a right checksum.
+priv fn letters(values: Vec<u8>) -> str {
+    let out = "x1"
+    let sum = mix_prefix("x")
+    for value in values {
+        sum = mix(sum, value)
+        push_letter(mut out, value.to_u32())
+    }
+    for _ in 0..6 { sum = mix(sum, 0) }
+    for shift in [25u32, 20, 15, 10, 5, 0] { push_letter(mut out, ((sum ^ 1) >> shift) & 31) }
+    out
+}
+
+test "Bech32 refuses leftover bits that are not zero" {
+    assert from_bech32("x", letters([0, 4])) is .Some(_)
+    assert from_bech32("x", letters([0, 1])) is .None
+    assert from_bech32("x", letters([0, 0, 0])) is .None
+}
+
+test "Bech32 reads the examples of BIP 173 and what it wrote itself" {
+    assert from_bech32("a", "a12uel5l") is .Some(_)
+    assert from_bech32("abcdef", "abcdef1qpzry9x8gf2tvdw0s3jn54khce6mua7lmqqqxw") is .Some(_)
+    assert from_bech32("split", "split1checkupstagehandshakeupstreamerranterredcaperred2y9e3w") is .Some(_)
+    assert from_bech32("split", "split1checkupstagehandshakeupstreamerranterredcaperred2y9e2w") is .None
+    for len in 0u64..40 {
+        let bytes: Vec<u8> = Vec.filled(len, 0xa5)
+        let .Some(back) = from_bech32("x", bech32("x", bytes)) else { std.test.fail_msg("not read"); return }
+        assert back == bytes
+    }
+}
+
+test "a key file gives its keys, and names the line of a mistake" {
+    let file = "# created: 2026-12-31T00:00:00Z\n# public key: $PUBLIC\n$SECRET\n\r\n\n$POST_QUANTUM_SECRET\r\n"
+    let keys = identities_in(file)?
+    assert keys.len() == 2
+    assert keys[0].reveal()? == SECRET
+    assert keys[1].reveal()? == POST_QUANTUM_SECRET
+    assert identities_in(SECRET)?.len() == 1
+    assert (try identities_in("")) is .Err(Error.BadKeyFile { line: 0 })
+    assert (try identities_in("# nothing\n\n")) is .Err(Error.BadKeyFile { line: 0 })
+    assert (try identities_in("# one\n$SECRET\n $SECRET\n")) is .Err(Error.BadKeyFile { line: 3 })
+    assert (try identities_in("$SECRET\nAGE-PLUGIN-YUBIKEY-1QQQ\n")) is .Err(Error.BadKeyFile { line: 2 })
+}
+
+test "nothing secret is ever shown" {
+    provide { Unaudited } {
+        let shown = "${Identity.parse(SECRET)?} ${Identity.from_passphrase("hunter2")?} ${Recipient.from_passphrase("hunter2")?}"
+        assert !shown.contains("hunter2") && !shown.contains("GFPYYS") && !shown.contains("66") && !shown.contains("104")
+        assert shown.contains("<REDACTED>")
+        assert (try Identity.from_passphrase("hunter2")?.reveal()) is .Err(Error.BadKey)
+        assert (try Recipient.from_passphrase("hunter2")?.to_text()) is .Err(Error.BadKey)
+    }
+}
+
+test "a passphrase must not be empty, and its work must be possible" {
+    assert (try Identity.from_passphrase("")) is .Err(Error.EmptyPassphrase)
+    assert (try Recipient.from_passphrase("")) is .Err(Error.EmptyPassphrase)
+    for work in [0u8, 23, 255] {
+        assert (try Identity.from_passphrase("x")?.with_limit(work)) is .Err(Error.WorkFactor { .. })
+        assert (try Recipient.from_passphrase("x")?.with_work(work)) is .Err(Error.WorkFactor { .. })
+    }
+}
+
+layer ShortRandom: std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> { Vec.filled(n - 1, 7) }
+}
+
+test "too few random bytes give no key" {
+    provide { ShortRandom } {
+        assert (try Identity.new_x25519()) is .Err(Error.NoRandom)
+    }
+}

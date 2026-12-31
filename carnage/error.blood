@@ -1,0 +1,42 @@
+namespace carnage
+
+/// Why something failed. It never contains a key, a passphrase or a part of the file.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// This is not an age file. Or it is one in text form, but that form is not exactly as the format
+    /// asks, or something stands before or after it.
+    Armor
+    /// The header is not exactly as the format asks, or the file ends before its header does.
+    Header
+    /// None of the keys opens this file. A wrong passphrase also gives this.
+    NoMatch
+    /// Somebody changed the header.
+    HeaderChanged
+    /// The contents are damaged or cut off. Discard what was already decrypted.
+    Payload
+    /// The installed [[Crypto]] cannot use this kind of key.
+    Unsupported
+    /// The passphrase needs more work than allowed, see [[Identity.with_limit]]. Or a program asked for
+    /// a work factor of 0, or for one above [[MAX_WORK_FACTOR]].
+    WorkFactor { asked: u64, limit: u64 }
+    /// This text is not a key. Or it is a public key that belongs to no secret key, or a passphrase was
+    /// asked for its text as a key.
+    BadKey
+    /// The key file has something other than a key in this line. Line 0 means that it has no key.
+    BadKeyFile { line: u64 }
+    EmptyPassphrase
+    NoRecipients
+    /// More than [[MAX_RECIPIENTS]].
+    TooManyRecipients
+    /// A passphrase must be the only recipient, and a post-quantum key cannot stand next to an X25519
+    /// key, which would undo its protection.
+    MixedRecipients
+    /// The operating system gave no random bytes.
+    NoRandom
+    /// The installed [[Crypto]] failed.
+    Crypto
+}
+
+priv fn as_error(cause: Crypto.Error) -> Error {
+    if cause is .Unsupported { Error.Unsupported } else { Error.Crypto }
+}

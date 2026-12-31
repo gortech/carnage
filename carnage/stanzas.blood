@@ -1,0 +1,141 @@
+namespace carnage
+
+priv const FILE_KEY_LEN: u64 = 16
+priv const SALT_LEN: u64 = 16
+/// A file key and the tag that seals it. Checked before unsealing, so that nobody can test many keys
+/// with one longer body.
+priv const WRAPPED_LEN: u64 = 32
+priv const X25519_INFO: str = "age-encryption.org/v1/X25519"
+priv const SCRYPT_LABEL: str = "age-encryption.org/v1/scrypt"
+priv const ZERO_NONCE: [u8; 12] = [0u8; 12]
+
+priv fn check_together(recipients: [Recipient]) fails { Error } {
+    if recipients.is_empty() { fail Error.NoRecipients }
+    if recipients.len() > MAX_RECIPIENTS { fail Error.TooManyRecipients }
+    for recipient in recipients {
+        if recipient.kind != recipients[0].kind || (recipient.kind is .Passphrase && recipients.len() > 1) { fail Error.MixedRecipients }
+    }
+}
+
+/// `file_key`, readable only for `recipient`.
+priv fn wrap(recipient: Recipient, file_key: [u8]) -> Stanza needs { Crypto, std.sys.Random } fails { Error } {
+    let key = recipient.key.expose().view_of()
+    match recipient.kind {
+        .X25519 => {
+            let secret = random(32)?
+            defer std.mem.volatile_zero(mut secret)
+            try {
+                let share = x25519_public(secret)?
+                let wrapping = x25519_key(secret, array_32(key), share, key)?
+                defer std.mem.volatile_zero(mut wrapping)
+                Stanza { kind: "X25519", args: [std.enc.base64_str(share, .StandardNoPad)], body: seal_vec(wrapping, ZERO_NONCE, file_key)? }
+            } catch {
+                // This public key gives nobody a secret, so it cannot belong to a secret key.
+                Crypto.Error.LowOrder => fail Error.BadKey,
+                e => fail as_error(e),
+            }
+        }
+        .PostQuantum => {
+            let first = random(32)?
+            defer std.mem.volatile_zero(mut first)
+            let second = random(32)?
+            defer std.mem.volatile_zero(mut second)
+            let (share, body) = post_quantum_seal(key, first, second, file_key) catch {
+                Crypto.Error.LowOrder => fail Error.BadKey,
+                e => fail as_error(e),
+            }
+            Stanza { kind: "mlkem768x25519", args: [std.enc.base64_str(share, .StandardNoPad)], body }
+        }
+        .Passphrase => {
+            let salt = random(SALT_LEN)?
+            try {
+                let wrapping = scrypt_key(key, salt[..SALT_LEN], recipient.work)?
+                defer std.mem.volatile_zero(mut wrapping)
+                Stanza { kind: "scrypt", args: [std.enc.base64_str(salt[..SALT_LEN], .StandardNoPad), "${recipient.work}"], body: seal_vec(wrapping, ZERO_NONCE, file_key)? }
+            } catch { e => fail as_error(e) }
+        }
+    }
+}
+
+/// The key that both sides calculate, each from its own secret and the other's public part.
+priv fn x25519_key(secret: [u8; 32], theirs: [u8; 32], share: [u8], recipient: [u8]) -> [u8; 32] needs { Crypto } fails { Crypto.Error } {
+    let shared = Crypto.x25519(secret, theirs)?
+    defer std.mem.volatile_zero(mut shared)
+    let salt = share.to_vec()
+    salt.push_bytes(recipient)
+    hkdf(shared, salt, X25519_INFO)?
+}
+
+priv fn scrypt_key(passphrase: [u8], salt: [u8], work: u8) -> [u8; 32] needs { Crypto } fails { Crypto.Error } {
+    let labelled = std.bytes.of_str(SCRYPT_LABEL)
+    labelled.push_bytes(salt)
+    Crypto.scrypt(passphrase, labelled, work)?
+}
+
+/// The file key, from the first identity that opens one of the stanzas. An identity that the installed
+/// cryptography cannot use counts only when no other one opens the file.
+priv fn find_file_key(identities: Vec<Identity>, stanzas: Vec<Stanza>) -> [u8; 16] needs { Crypto } fails { Error } {
+    // Somebody who knows the passphrase must have written the whole file, so nobody else may open it.
+    for stanza in stanzas { if stanza.kind == "scrypt" && stanzas.len() != 1 { fail Error.Header } }
+    let unsupported = false
+    for identity in identities {
+        for stanza in stanzas {
+            let file_key: [u8; 16] = [0u8; 16]
+            let opened = unwrap(identity, stanza, mut file_key) catch {
+                Error.Unsupported => {
+                    unsupported = true
+                    false
+                }
+                _ => ?
+            }
+            if opened { return file_key }
+        }
+    }
+    if unsupported { fail Error.Unsupported }
+    fail Error.NoMatch
+}
+
+/// Whether `identity` opens `stanza`. Every rule about its shape is checked before any calculation.
+priv fn unwrap(identity: Identity, stanza: Stanza, mut file_key: [u8]) -> bool needs { Crypto } fails { Error } {
+    let secret = identity.secret.expose().view_of()
+    let (kind, args, share_len) = match identity.kind {
+        .X25519 => ("X25519", 1u64, 32u64),
+        .PostQuantum => ("mlkem768x25519", 1u64, POST_QUANTUM_SHARE_LEN),
+        .Passphrase => ("scrypt", 2u64, SALT_LEN),
+    }
+    if stanza.kind != kind { return false }
+    if stanza.args.len() != args || stanza.body.len() != WRAPPED_LEN { fail Error.Header }
+    let share = from_base64(stanza.args[0])?
+    if share.len() != share_len { fail Error.Header }
+    let work = if identity.kind is .Passphrase { work_of(stanza.args[1], identity.limit)? } else { 0u8 }
+    try {
+        let wrapping = match identity.kind {
+            .PostQuantum => {
+                post_quantum_unseal(secret, share, stanza.body, mut file_key)?
+                return true
+            }
+            .X25519 => {
+                let own = array_32(secret)
+                defer std.mem.volatile_zero(mut own)
+                x25519_key(own, array_32(share), share, x25519_public(own)?)?
+            }
+            .Passphrase => scrypt_key(secret, share, work)?,
+        }
+        defer std.mem.volatile_zero(mut wrapping)
+        Crypto.unseal(wrapping, ZERO_NONCE, stanza.body, mut file_key)?
+        true
+    } catch {
+        Crypto.Error.BadTag => false,
+        Crypto.Error.LowOrder => fail Error.Header,
+        e => fail as_error(e),
+    }
+}
+
+/// The work factor in a stanza: decimal digits that do not start with 0.
+priv fn work_of(text: str, limit: u8) -> u8 fails { Error } {
+    for i in 0..text.len() { if !std.text.is_ascii_digit(text.byte(i)) { fail Error.Header } }
+    if text.byte(0) == '0' { fail Error.Header }
+    let asked = std.num.parse_u64(text) catch { _ => fail Error.Header }
+    if asked > limit.to_u64() { fail Error.WorkFactor { asked, limit: limit.to_u64() } }
+    asked.to_u8()
+}

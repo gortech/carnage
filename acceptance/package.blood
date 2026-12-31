@@ -1,0 +1,9 @@
+/// Checks the library from the outside, as a program that uses it would see it.
+Package {
+    name: "acceptance"
+    caps: [.Env, .Fs, .Process, .Random]
+    deps: [
+        Dep { name: "carnage", caps: [.Random] }
+        Dep { name: "carnage.awslc", caps: [.Random], allow_ffi: true }
+    ]
+}

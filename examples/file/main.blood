@@ -1,0 +1,73 @@
+namespace file
+
+const STEP: u64 = 65_536
+
+fn encrypt(source: std.os.Fd, target: std.os.Fd, recipient: carnage.Recipient) needs { std.sys.Fs, std.sys.Random, carnage.Crypto } fails { std.sys.IoError, carnage.Error } {
+    let bytes = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.new()
+    let encryptor = carnage.Encryptor.start([recipient.clone()], .Binary, mut out)?
+    while std.sys.Fs.read_some_max(source, mut bytes, STEP)? > 0 {
+        encryptor.push(bytes, mut out)?
+        std.sys.Fs.write_all(target, out)?
+        bytes.clear()
+        out.clear()
+    }
+    carnage.Encryptor.finish(move encryptor, mut out)?
+    std.sys.Fs.write_all(target, out)?
+}
+
+fn decrypt(source: std.os.Fd, target: std.os.Fd, move identities: Vec<carnage.Identity>) needs { std.sys.Fs, carnage.Crypto } fails { std.sys.IoError, carnage.Error } {
+    let bytes = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.new()
+    let decryptor = carnage.Decryptor.start(move identities)
+    while std.sys.Fs.read_some_max(source, mut bytes, STEP)? > 0 {
+        decryptor.push(bytes, mut out)?
+        std.sys.Fs.write_all(target, out)?
+        bytes.clear()
+        out.clear()
+    }
+    // Only now is it certain that the file is complete.
+    carnage.Decryptor.finish(move decryptor, mut out)?
+    std.sys.Fs.write_all(target, out)?
+}
+
+/// Writes to a new file beside the target first, so that the target never holds a part of a damaged file.
+fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Random, carnage.Crypto } fails { std.sys.IoError, std.Malformed, carnage.Error } {
+    let part = "${args[3]}.part"
+    let source = std.sys.Fs.open(args[2], .Read)?
+    defer std.sys.Fs.close_quiet(move source)
+    let target = std.sys.Fs.open(part, .CreateNew)?
+    errdefer { let _ = try std.sys.Fs.remove(part) }
+    {
+        defer std.sys.Fs.close(move target)?
+        if args[0] == "encrypt" { encrypt(source, target, carnage.Recipient.parse(args[1])?)? } else { decrypt(source, target, carnage.identities_in(std.sys.Fs.read_text(args[1])?)?)? }
+    }
+    std.sys.Fs.rename(part, args[3])?
+}
+
+fn main() -> u8 {
+    provide { std.sys.Host, carnage.awslc.Sys, carnage.awslc.Live } {
+        let args = std.os.args()
+        if args.len() != 4 || !(args[0] == "encrypt" || args[0] == "decrypt") {
+            std.sys.Stdio.eprintln("encrypt PUBLIC-KEY FROM TO, or decrypt KEY-FILE FROM TO")
+            return 2
+        }
+        try {
+            run(args)?
+            0
+        } catch {
+            std.sys.IoError { path, kind } => {
+                std.sys.Stdio.eprintln("$path: $kind")
+                1
+            }
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("${args[1]} is not a key file")
+                1
+            }
+            e => {
+                std.sys.Stdio.eprintln("$e")
+                1
+            }
+        }
+    }
+}

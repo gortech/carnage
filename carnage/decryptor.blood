@@ -1,0 +1,194 @@
+namespace carnage
+
+/// A longer header is refused, so that a file cannot fill the memory. The original age has the same limit.
+pub const MAX_HEADER: u64 = 2_097_152
+priv const SEALED_PIECE: u64 = PIECE + TAG
+/// Every version of the format starts with this. Anything else is read as the text form.
+priv const START: str = "age-encryption.org/"
+
+@derive(Copy, Eq)
+priv enum Decryptor.Place {
+    /// Before it is known whether this is the text form.
+    Start
+    Header
+    Nonce
+    Pieces
+    /// After the last piece, when nothing may follow.
+    Ended
+}
+
+/// Decrypts a file piece by piece, in either form. Every call adds what it could decrypt to `out`.
+///
+/// Those bytes are what the sender wrote, but only [[Decryptor.finish]] tells whether the file is
+/// complete. When it or any other call fails, discard everything that came before.
+pub struct Decryptor {
+    priv identities: Vec<Identity>
+    priv place: Decryptor.Place
+    priv form: Form
+    priv text: TextReader
+    /// Bytes of the current place that are not enough yet.
+    priv held: Vec<u8>
+    /// Where the current line of the header starts in `held`.
+    priv line: u64
+    priv file_key: [u8; 16]
+    priv key: [u8; 32]
+    priv count: u64
+    priv failed: Option<Error>
+}
+
+/// Starts a file that one of `identities` can open.
+pub fn Decryptor.start(move identities: Vec<Identity>) -> Decryptor {
+    Decryptor { identities, place: .Start, form: .Binary, text: TextReader {}, held: [], line: 0, file_key: [0u8; 16], key: [0u8; 32], count: 0, failed: .None }
+}
+
+/// Decrypts the next bytes of the file. After a failure, every later call fails in the same way.
+pub fn Decryptor.push(mut d: Decryptor, bytes: [u8], mut out: std.bytes.Bytes) needs { Crypto } fails { Error } {
+    if d.failed is .Some(e) { fail e }
+    d.take(bytes, mut out) catch {
+        e => {
+            std.mem.volatile_zero(mut d.file_key)
+            std.mem.volatile_zero(mut d.key)
+            d.failed = .Some(e)
+            fail e
+        }
+    }
+}
+
+/// Ends the file, and fails if something is missing.
+pub fn Decryptor.finish(move d: Decryptor, mut out: std.bytes.Bytes) needs { Crypto } fails { Error } {
+    defer std.mem.volatile_zero(mut d.file_key)
+    defer std.mem.volatile_zero(mut d.key)
+    if d.failed is .Some(e) { fail e }
+    if d.form is .Text {
+        let binary = std.bytes.Bytes.new()
+        TextReader.finish(mut d.text, mut binary)?
+        d.take_binary(binary, mut out)?
+    }
+    match d.place {
+        .Start | .Header | .Nonce => fail Error.Header,
+        .Ended => {}
+        .Pieces => {
+            // Only an empty file has an empty last piece.
+            if d.held.len() < TAG || (d.held.len() == TAG && d.count > 0) { fail Error.Payload }
+            let rest = std.mem.take(mut d.held)
+            if !d.unseal(rest, true, mut out)? { fail Error.Payload }
+        }
+    }
+}
+
+priv fn Decryptor.take(mut d: Decryptor, bytes: [u8], mut out: std.bytes.Bytes) needs { Crypto } fails { Error } {
+    if d.place is .Start {
+        for i in 0..bytes.len() {
+            let seen = d.held.len()
+            d.held.push(bytes[i])
+            let same = bytes[i] == START.byte(seen)
+            if same && seen + 1 < START.len() { continue }
+            if !same { d.form = .Text }
+            d.place = .Header
+            let start = std.mem.take(mut d.held)
+            d.take_form(start, mut out)?
+            return d.take_form(bytes[i + 1..], mut out)?
+        }
+        return
+    }
+    d.take_form(bytes, mut out)?
+}
+
+priv fn Decryptor.take_form(mut d: Decryptor, bytes: [u8], mut out: std.bytes.Bytes) needs { Crypto } fails { Error } {
+    if d.form is .Binary { return d.take_binary(bytes, mut out)? }
+    let at: u64 = 0
+    let binary = std.bytes.Bytes.new()
+    while at < bytes.len() {
+        let end = std.num.min(at + PIECE, bytes.len())
+        binary.clear()
+        TextReader.push(mut d.text, bytes[at..end], mut binary)?
+        d.take_binary(binary, mut out)?
+        at = end
+    }
+}
+
+priv fn Decryptor.take_binary(mut d: Decryptor, bytes: [u8], mut out: std.bytes.Bytes) needs { Crypto } fails { Error } {
+    let at: u64 = 0
+    while at < bytes.len() {
+        match d.place {
+            .Start | .Header => {
+                let feed = bytes.find_byte(at, bytes.len(), '\n')
+                let end = std.num.min(feed + 1, bytes.len())
+                if d.held.len() + (end - at) > MAX_HEADER { fail Error.Header }
+                d.held.push_bytes(bytes[at..end])
+                at = end
+                if feed == bytes.len() { return }
+                if d.held.view_of()[d.line..].starts_with("---") { d.open_header()? } else { d.line = d.held.len() }
+            }
+            .Nonce => {
+                let end = std.num.min(at + FILE_NONCE - d.held.len(), bytes.len())
+                d.held.push_bytes(bytes[at..end])
+                at = end
+                if d.held.len() == FILE_NONCE {
+                    d.key = payload_key(d.file_key, d.held)?
+                    std.mem.volatile_zero(mut d.file_key)
+                    d.held.clear()
+                    d.place = .Pieces
+                }
+            }
+            .Pieces => {
+                if d.held.is_empty() && bytes.len() - at >= SEALED_PIECE {
+                    d.open_full(bytes[at..at + SEALED_PIECE], mut out)?
+                    at += SEALED_PIECE
+                    continue
+                }
+                let end = std.num.min(at + SEALED_PIECE - d.held.len(), bytes.len())
+                d.held.push_bytes(bytes[at..end])
+                at = end
+                if d.held.len() == SEALED_PIECE {
+                    let full = std.mem.take(mut d.held)
+                    d.open_full(full, mut out)?
+                }
+            }
+            .Ended => fail Error.Payload,
+        }
+    }
+}
+
+priv fn Decryptor.open_header(mut d: Decryptor) needs { Crypto } fails { Error } {
+    let bytes = std.mem.take(mut d.held)
+    let header = parse_header(bytes)?
+    let identities = std.mem.take(mut d.identities)
+    d.file_key = find_file_key(identities, header.stanzas)?
+    if !std.crypto.ct_eq(header_mac(d.file_key, bytes.view_of()[..header.signed])?, header.mac) { fail Error.HeaderChanged }
+    d.place = .Nonce
+}
+
+/// Opens a piece of full size, which may be the last one.
+priv fn Decryptor.open_full(mut d: Decryptor, sealed: [u8], mut out: std.bytes.Bytes) needs { Crypto } fails { Error } {
+    if d.unseal(sealed, false, mut out)? { return }
+    if !d.unseal(sealed, true, mut out)? { fail Error.Payload }
+    d.place = .Ended
+}
+
+/// Adds the contents of a piece to `out` if they are genuine.
+priv fn Decryptor.unseal(mut d: Decryptor, sealed: [u8], last: bool, mut out: std.bytes.Bytes) -> bool needs { Crypto } fails { Error } {
+    let start = out.len()
+    out.resize(start + sealed.len() - TAG, 0)
+    Crypto.unseal(d.key, piece_nonce(d.count, last), sealed, mut out.slice_mut(start, out.len())) catch {
+        Crypto.Error.BadTag => {
+            out.truncate(start)
+            return false
+        }
+        e => {
+            out.truncate(start)
+            fail as_error(e)
+        }
+    }
+    d.count += 1
+    true
+}
+
+/// Decrypts `file`, which is in memory as a whole, in either form. For a large file, see [[Decryptor]].
+pub fn decrypt(file: [u8], move identities: Vec<Identity>) -> Vec<u8> needs { Crypto } fails { Error } {
+    let out = std.bytes.Bytes.new()
+    let decryptor = Decryptor.start(move identities)
+    decryptor.push(file, mut out)?
+    Decryptor.finish(move decryptor, mut out)?
+    out.into_vec()
+}
