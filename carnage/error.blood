@@ -1,0 +1,52 @@
+namespace carnage
+
+/// Why something failed. It never contains a key, a passphrase or a part of the file.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// The text form is not exactly as the format asks, or something stands before or after it.
+    Armor
+    /// This is not an age file, or its header is not exactly as the format asks.
+    Header
+    /// None of the keys opens this file. A wrong passphrase also gives this.
+    NoMatch
+    /// Somebody changed the header.
+    HeaderChanged
+    /// The contents are damaged or cut off. Discard what was already decrypted.
+    Payload
+    /// The installed [[Crypto]] cannot use this kind of key.
+    Unsupported
+    /// The passphrase needs more work than allowed. See [[Identity.with_limit]].
+    WorkFactor { asked: u64, limit: u64 }
+    /// This text is not a key.
+    BadKey
+    /// The key file has something other than a key in this line. Line 0 means that it has no key.
+    BadKeyFile { line: u64 }
+    EmptyPassphrase
+    NoRecipients
+    /// A passphrase must be the only recipient, and a post-quantum key cannot stand next to an X25519
+    /// key, which would undo its protection.
+    MixedRecipients
+    /// The operating system gave no random bytes.
+    NoRandom
+    /// The installed [[Crypto]] failed.
+    Crypto
+}
+
+priv fn as_error(cause: Crypto.Error) -> Error {
+    if cause is .Unsupported { Error.Unsupported } else { Error.Crypto }
+}
+
+/// 32 or fewer random bytes, filled up with zeros.
+priv fn random(len: u64) -> [u8; 32] needs { std.sys.Random } fails { Error } {
+    let bytes = std.sys.Random.bytes(len) catch { _ => fail Error.NoRandom }
+    if bytes.len() != len { fail Error.NoRandom }
+    let out = array_32(bytes)
+    std.crypto.Wipe.wipe_in_place(mut bytes)
+    out
+}
+
+priv fn array_32(bytes: [u8]) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..bytes.len() { out[i] = bytes[i] }
+    out
+}

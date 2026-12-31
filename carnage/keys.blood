@@ -1,0 +1,148 @@
+namespace carnage
+
+@derive(Copy, Eq, Show)
+priv enum Kind {
+    X25519
+    PostQuantum
+    Passphrase
+}
+
+pub const DEFAULT_WORK_FACTOR: u8 = 18
+/// 4 GiB of memory.
+pub const MAX_WORK_FACTOR: u8 = 22
+
+/// Something that opens files: a secret key or a passphrase.
+@derive(Show)
+pub struct Identity {
+    priv kind: Kind
+    priv secret: std.Redacted<Vec<u8>>
+    priv limit: u8 = DEFAULT_WORK_FACTOR
+}
+
+/// Someone who can open a file: a public key, or everybody who knows a passphrase.
+@derive(Show)
+pub struct Recipient {
+    priv kind: Kind
+    priv key: std.Redacted<Vec<u8>>
+    priv work: u8 = DEFAULT_WORK_FACTOR
+}
+
+/// A new X25519 key, `AGE-SECRET-KEY-1…`. Works with every [[Crypto]] and every version of age.
+pub fn Identity.new_x25519() -> Identity needs { std.sys.Random } fails { Error } {
+    Identity { kind: .X25519, secret: std.Redacted.new(new_secret()?) }
+}
+
+/// A new post-quantum key, `AGE-SECRET-KEY-PQ-1…`, which later quantum computers cannot break either.
+/// age needs version 1.3 for it. This only draws random bytes. Using the key needs a [[Crypto]] with ML-KEM.
+pub fn Identity.new_post_quantum() -> Identity needs { std.sys.Random } fails { Error } {
+    Identity { kind: .PostQuantum, secret: std.Redacted.new(new_secret()?) }
+}
+
+priv fn new_secret() -> Vec<u8> needs { std.sys.Random } fails { Error } {
+    let secret = random(32)?
+    defer std.mem.volatile_zero(mut secret)
+    secret.to_vec()
+}
+
+/// Opens files that were encrypted with this passphrase.
+pub fn Identity.from_passphrase(passphrase: str) -> Identity fails { Error } {
+    if passphrase.is_empty() { fail Error.EmptyPassphrase }
+    Identity { kind: .Passphrase, secret: std.Redacted.new(std.bytes.of_str(passphrase)) }
+}
+
+/// Allows files whose passphrase needs up to 2^`work_factor` steps and as many KiB of memory: 18 is
+/// 256 MiB, 22 is 4 GiB. A file from somebody else can ask for all of it.
+pub fn Identity.with_limit(move identity: Identity, work_factor: u8) -> Identity fails { Error } {
+    check_work(work_factor)?
+    identity.limit = work_factor
+    identity
+}
+
+priv fn check_work(work_factor: u8) fails { Error } {
+    if work_factor < 1 || work_factor > MAX_WORK_FACTOR {
+        fail Error.WorkFactor { asked: work_factor.to_u64(), limit: MAX_WORK_FACTOR.to_u64() }
+    }
+}
+
+/// Reads one secret key. For a whole file, see [[identities_in]].
+pub fn Identity.parse(text: str) -> Identity fails { Error } {
+    // Secret keys are all upper case, so any lower case in the text is a mistake.
+    if text != std.text.ascii_upper_str(text) { fail Error.BadKey }
+    let lower = std.text.ascii_lower_str(text)
+    let (kind, prefix) = if lower.starts_with("age-secret-key-pq-1") { (Kind.PostQuantum, "age-secret-key-pq-") } else { (Kind.X25519, "age-secret-key-") }
+    let .Some(secret) = from_bech32(prefix, lower) else { fail Error.BadKey }
+    if secret.len() != 32 { fail Error.BadKey }
+    Identity { kind, secret: std.Redacted.new(secret) }
+}
+
+/// The secret key as text. A passphrase has no such text.
+pub fn Identity.reveal(identity: Identity) -> str fails { Error } {
+    let prefix = match identity.kind {
+        .X25519 => "age-secret-key-",
+        .PostQuantum => "age-secret-key-pq-",
+        .Passphrase => fail Error.BadKey,
+    }
+    std.text.ascii_upper_str(bech32(prefix, identity.secret.expose().view_of()))
+}
+
+/// The public key for a secret key. For a passphrase, encrypts with that passphrase.
+pub fn Identity.recipient(identity: Identity) -> Recipient needs { Crypto } fails { Error } {
+    let secret = identity.secret.expose().view_of()
+    let key = try {
+        match identity.kind {
+            .X25519 => x25519_public(array_32(secret))?.to_vec(),
+            .PostQuantum => post_quantum_public(secret)?,
+            .Passphrase => secret.to_vec(),
+        }
+    } catch { e => fail as_error(e) }
+    Recipient { kind: identity.kind, key: std.Redacted.new(key) }
+}
+
+/// Encrypts with a passphrase. It must be the only recipient of the file.
+pub fn Recipient.from_passphrase(passphrase: str) -> Recipient fails { Error } {
+    if passphrase.is_empty() { fail Error.EmptyPassphrase }
+    Recipient { kind: .Passphrase, key: std.Redacted.new(std.bytes.of_str(passphrase)) }
+}
+
+/// Makes guessing the passphrase, and using it, cost 2^`work_factor` steps and as many KiB of memory.
+/// Above 18, whoever opens the file must allow it. See [[Identity.with_limit]].
+pub fn Recipient.with_work(move recipient: Recipient, work_factor: u8) -> Recipient fails { Error } {
+    check_work(work_factor)?
+    recipient.work = work_factor
+    recipient
+}
+
+/// Reads a public key, `age1…` or `age1pq1…`.
+pub fn Recipient.parse(text: str) -> Recipient fails { Error } {
+    let (kind, prefix, len) = if text.starts_with("age1pq1") { (Kind.PostQuantum, "age1pq", POST_QUANTUM_PUBLIC_LEN) } else { (Kind.X25519, "age", 32u64) }
+    let .Some(key) = from_bech32(prefix, text) else { fail Error.BadKey }
+    if key.len() != len { fail Error.BadKey }
+    Recipient { kind, key: std.Redacted.new(key) }
+}
+
+/// The public key as text. A passphrase has no such text.
+pub fn Recipient.to_text(recipient: Recipient) -> str fails { Error } {
+    let prefix = match recipient.kind {
+        .X25519 => "age",
+        .PostQuantum => "age1pq",
+        .Passphrase => fail Error.BadKey,
+    }
+    bech32(prefix, recipient.key.expose().view_of())
+}
+
+/// The secret keys in the text of a key file, as `age-keygen` writes it. Empty lines and lines that
+/// start with `#` are ignored.
+pub fn identities_in(file: str) -> Vec<Identity> fails { Error } {
+    let found: Vec<Identity> = []
+    let line: u64 = 0
+    let at: u64 = 0
+    while at < file.len() {
+        let start = at
+        let end = std.bytes.next_line(file, mut at)
+        line += 1
+        if start == end || file.byte(start) == '#' { continue }
+        found.push(Identity.parse(file[start..end]) catch { _ => fail Error.BadKeyFile { line } })
+    }
+    if found.is_empty() { fail Error.BadKeyFile { line: 0 } }
+    found
+}

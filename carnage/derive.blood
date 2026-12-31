@@ -1,0 +1,140 @@
+namespace carnage
+
+priv const X_WING_LABEL: str = r"\.//^\"
+priv const HPKE_VERSION: str = "HPKE-v1"
+priv const POST_QUANTUM_INFO: str = "age-encryption.org/mlkem768x25519"
+pub const POST_QUANTUM_PUBLIC_LEN: u64 = ML_KEM_PUBLIC_LEN + 32
+pub const POST_QUANTUM_SHARE_LEN: u64 = ML_KEM_CIPHER_LEN + 32
+
+/// HKDF-SHA-256 with an output of 32 bytes, which needs only one round.
+priv fn hkdf(secret: [u8], salt: [u8], info: [u8]) -> [u8; 32] needs { Crypto } fails { Crypto.Error } {
+    let extracted = Crypto.hmac_sha256(salt, secret)?
+    defer std.mem.volatile_zero(mut extracted)
+    expand(extracted, info)?
+}
+
+priv fn expand(extracted: [u8; 32], info: [u8]) -> [u8; 32] needs { Crypto } fails { Crypto.Error } {
+    let input = info.to_vec()
+    input.push(1)
+    Crypto.hmac_sha256(extracted, input)?
+}
+
+/// The Curve25519 public key that belongs to `secret`.
+priv fn x25519_public(secret: [u8; 32]) -> [u8; 32] needs { Crypto } fails { Crypto.Error } {
+    let base: [u8; 32] = [0u8; 32]
+    base[0] = 9
+    Crypto.x25519(secret, base)?
+}
+
+/// What the 32 bytes of a post-quantum key stand for: a seed for ML-KEM and an X25519 key.
+priv struct PostQuantumKey {
+    seed: [u8; 64]
+    x25519: [u8; 32]
+}
+
+priv fn PostQuantumKey.from_seed(seed: [u8]) -> PostQuantumKey needs { Crypto } fails { Crypto.Error } {
+    let both: [u8; 96] = [0u8; 96]
+    defer std.mem.volatile_zero(mut both)
+    Crypto.shake256(seed, mut both)?
+    let first: [u8; 64] = [0u8; 64]
+    for i in 0..64 { first[i] = both[i] }
+    PostQuantumKey { seed: first, x25519: array_32(both[64..]) }
+}
+
+priv fn PostQuantumKey.wipe(mut key: PostQuantumKey) {
+    std.mem.volatile_zero(mut key.seed)
+    std.mem.volatile_zero(mut key.x25519)
+}
+
+priv fn post_quantum_public(seed: [u8]) -> Vec<u8> needs { Crypto } fails { Crypto.Error } {
+    let key = PostQuantumKey.from_seed(seed)?
+    defer key.wipe()
+    let public = Crypto.ml_kem_public(key.seed)?
+    public.push_bytes(x25519_public(key.x25519)?)
+    public
+}
+
+/// X-Wing's shared secret from those of ML-KEM and X25519.
+priv fn combine(ml_kem: [u8; 32], x25519: [u8; 32], share: [u8], public: [u8]) -> [u8; 32] needs { Crypto } fails { Crypto.Error } {
+    let input: Vec<u8> = Vec.with_capacity(134)
+    defer std.mem.volatile_zero(mut input.view_of_mut())
+    input.push_bytes(ml_kem)
+    input.push_bytes(x25519)
+    input.push_bytes(share)
+    input.push_bytes(public)
+    input.push_bytes(X_WING_LABEL)
+    Crypto.sha3_256(input)?
+}
+
+/// Seals `plain` for a post-quantum public key. Gives the share for its owner, and the sealed bytes.
+priv fn post_quantum_seal(public: [u8], ml_kem_random: [u8; 32], x25519_random: [u8; 32], plain: [u8]) -> (Vec<u8>, Vec<u8>) needs { Crypto } fails { Crypto.Error } {
+    let theirs = array_32(public[ML_KEM_PUBLIC_LEN..])
+    let (share, first) = Crypto.ml_kem_wrap(public[..ML_KEM_PUBLIC_LEN], ml_kem_random)?
+    defer std.mem.volatile_zero(mut first)
+    let second = Crypto.x25519(x25519_random, theirs)?
+    defer std.mem.volatile_zero(mut second)
+    let ours = x25519_public(x25519_random)?
+    let shared = combine(first, second, ours, theirs)?
+    defer std.mem.volatile_zero(mut shared)
+    share.push_bytes(ours)
+    let (key, nonce) = hpke_key(shared)?
+    defer std.mem.volatile_zero(mut key)
+    let sealed: Vec<u8> = Vec.filled(plain.len() + 16, 0)
+    Crypto.seal(key, nonce, plain, mut sealed.view_of_mut())?
+    (share, sealed)
+}
+
+priv fn post_quantum_unseal(seed: [u8], share: [u8], sealed: [u8], mut plain: [u8]) needs { Crypto } fails { Crypto.Error } {
+    let own = PostQuantumKey.from_seed(seed)?
+    defer own.wipe()
+    let theirs = array_32(share[ML_KEM_CIPHER_LEN..])
+    let first = Crypto.ml_kem_unwrap(own.seed, share[..ML_KEM_CIPHER_LEN])?
+    defer std.mem.volatile_zero(mut first)
+    let second = Crypto.x25519(own.x25519, theirs)?
+    defer std.mem.volatile_zero(mut second)
+    let shared = combine(first, second, theirs, x25519_public(own.x25519)?)?
+    defer std.mem.volatile_zero(mut shared)
+    let (key, nonce) = hpke_key(shared)?
+    defer std.mem.volatile_zero(mut key)
+    Crypto.unseal(key, nonce, sealed, mut plain)?
+}
+
+/// `label` with the names of the algorithms: X-Wing, HKDF-SHA-256 and ChaCha20-Poly1305.
+priv fn hpke_label(label: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(HPKE_VERSION)
+    out.push_bytes("HPKE")
+    out.push_u16_be(0x647a)
+    out.push_u16_be(1)
+    out.push_u16_be(3)
+    out.push_bytes(label)
+    out
+}
+
+priv fn hpke_extract(salt: [u8], label: str, secret: [u8]) -> [u8; 32] needs { Crypto } fails { Crypto.Error } {
+    let input = hpke_label(label)
+    input.push_bytes(secret)
+    Crypto.hmac_sha256(salt, input)?
+}
+
+priv fn hpke_expand(extracted: [u8; 32], label: str, context: [u8], len: u16) -> [u8; 32] needs { Crypto } fails { Crypto.Error } {
+    let info: Vec<u8> = []
+    info.push_u16_be(len)
+    info.push_bytes(hpke_label(label))
+    info.push_bytes(context)
+    expand(extracted, info)?
+}
+
+/// The key and nonce of the first message of RFC 9180's base mode, in which nobody signs.
+priv fn hpke_key(shared: [u8; 32]) -> ([u8; 32], [u8; 12]) needs { Crypto } fails { Crypto.Error } {
+    let context: Vec<u8> = [0]
+    context.push_bytes(hpke_extract(b"", "psk_id_hash", b"")?)
+    context.push_bytes(hpke_extract(b"", "info_hash", POST_QUANTUM_INFO)?)
+    let secret = hpke_extract(shared, "secret", b"")?
+    defer std.mem.volatile_zero(mut secret)
+    let key = hpke_expand(secret, "key", context, 32)?
+    let long = hpke_expand(secret, "base_nonce", context, 12)?
+    let nonce: [u8; 12] = [0u8; 12]
+    for i in 0..12 { nonce[i] = long[i] }
+    (key, nonce)
+}
