@@ -3,9 +3,10 @@ namespace carnage
 /// Why something failed. It never contains a key, a passphrase or a part of the file.
 @derive(Copy, Eq, Show)
 pub enum Error {
-    /// The text form is not exactly as the format asks, or something stands before or after it.
+    /// This is not an age file. Or it is one in text form, but that form is not exactly as the format
+    /// asks, or something stands before or after it.
     Armor
-    /// This is not an age file, or its header is not exactly as the format asks.
+    /// The header is not exactly as the format asks, or the file ends before its header does.
     Header
     /// None of the keys opens this file. A wrong passphrase also gives this.
     NoMatch

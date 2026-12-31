@@ -24,3 +24,15 @@ test "a post-quantum file needs ML-KEM only from the one who has such a key" {
         assert (try carnage.decrypt(file, [carnage.Identity.new_x25519()?])) is .Err(carnage.Error.NoMatch)
     }
 }
+
+test "no two post-quantum files share what they send to the key's owner" {
+    provide { std.sys.Host, carnage.awslc.Sys, carnage.awslc.Live } {
+        let to = carnage.Recipient.parse(PUBLIC)?
+        let one = carnage.encrypt(b"", [to.clone()])?
+        let other = carnage.encrypt(b"", [to])?
+        // The ciphertext of ML-KEM and the public key of X25519 stand at the start and the end of this line.
+        let line = one.view_of()[..1_600].find_byte(24, 1_600, '\n')
+        assert one.view_of()[40..80] != other.view_of()[40..80]
+        assert one.view_of()[line - 40..line] != other.view_of()[line - 40..line]
+    }
+}

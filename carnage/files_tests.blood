@@ -123,22 +123,28 @@ test "a header without an end does not fill the memory" {
     }
 }
 
+/// What starting a file writes.
+fn started(recipients: [Recipient]) -> Vec<u8> needs { Crypto, std.sys.Random } fails { Error } {
+    let out = std.bytes.Bytes.new()
+    errdefer assert out.is_empty()
+    let _ = Encryptor.start(recipients, .Text, mut out)?
+    out.into_vec()
+}
+
 test "recipients that cannot stand together are refused before anything is written" {
     provide { Unaudited, std.sys.Random.Live } {
         let x25519 = Identity.new_x25519()?.recipient()?
         let post_quantum = Recipient { kind: .PostQuantum, key: std.Redacted.new(some_bytes(POST_QUANTUM_PUBLIC_LEN)) }
         let passphrase = Recipient.from_passphrase("x")?.with_work(1)?
-        let out = std.bytes.Bytes.new()
-        assert (try Encryptor.start([], .Text, mut out)) is .Err(Error.NoRecipients)
-        assert (try Encryptor.start([x25519.clone(), post_quantum.clone()], .Text, mut out)) is .Err(Error.MixedRecipients)
-        assert (try Encryptor.start([post_quantum.clone(), x25519.clone()], .Text, mut out)) is .Err(Error.MixedRecipients)
-        assert (try Encryptor.start([passphrase.clone(), x25519.clone()], .Text, mut out)) is .Err(Error.MixedRecipients)
-        assert (try Encryptor.start([passphrase.clone(), passphrase.clone()], .Text, mut out)) is .Err(Error.MixedRecipients)
-        assert (try Encryptor.start([post_quantum], .Text, mut out)) is .Err(Error.Unsupported)
+        assert (try started([])) is .Err(Error.NoRecipients)
+        assert (try started([x25519.clone(), post_quantum.clone()])) is .Err(Error.MixedRecipients)
+        assert (try started([post_quantum.clone(), x25519.clone()])) is .Err(Error.MixedRecipients)
+        assert (try started([passphrase.clone(), x25519.clone()])) is .Err(Error.MixedRecipients)
+        assert (try started([passphrase.clone(), passphrase.clone()])) is .Err(Error.MixedRecipients)
+        assert (try started([post_quantum])) is .Err(Error.Unsupported)
         // A public key of zeros belongs to no secret key.
         let zeros: Vec<u8> = Vec.filled(32, 0)
-        assert (try Encryptor.start([Recipient.parse(bech32("age", zeros))?], .Text, mut out)) is .Err(Error.BadKey)
-        assert out.is_empty()
+        assert (try started([Recipient.parse(bech32("age", zeros))?])) is .Err(Error.BadKey)
     }
 }
 
@@ -211,5 +217,60 @@ test "a passphrase that opens files can also encrypt them" {
         let own = Identity.from_passphrase("right")?.with_limit(MAX_WORK_FACTOR)?
         let file = encrypt(b"hello", [own.recipient()?.with_work(10)?])?
         assert decrypt(file, [own])? == b"hello"
+    }
+}
+
+/// Fails once, for the first piece: the call before it seals the file key.
+layer FailsOnce(calls: std.sync.Atomic<u64>): Crypto needs { Crypto } {
+    fn seal(key: [u8; 32], nonce: [u8; 12], plain: [u8], mut out: [u8]) fails { Crypto.Error } {
+        if calls.fetch_add(1, .Relaxed) == 1 { fail Crypto.Error.Failed }
+        Crypto.seal(key, nonce, plain, mut out)?
+    }
+    fn x25519(secret: [u8; 32], public: [u8; 32]) -> [u8; 32] fails { Crypto.Error } { Crypto.x25519(secret, public)? }
+    fn hmac_sha256(key: [u8], data: [u8]) -> [u8; 32] fails { Crypto.Error } { Crypto.hmac_sha256(key, data)? }
+    fn unseal(_key: [u8; 32], _nonce: [u8; 12], _sealed: [u8], mut _out: [u8]) fails { Crypto.Error } { fail .Unsupported }
+    fn scrypt(_password: [u8], _salt: [u8], _log_n: u8) -> [u8; 32] fails { Crypto.Error } { fail .Unsupported }
+    fn sha3_256(_data: [u8]) -> [u8; 32] fails { Crypto.Error } { fail .Unsupported }
+    fn shake256(_data: [u8], mut _out: [u8]) fails { Crypto.Error } { fail .Unsupported }
+    fn ml_kem_public(_seed: [u8]) -> Vec<u8> fails { Crypto.Error } { fail .Unsupported }
+    fn ml_kem_wrap(_public: [u8], _random: [u8; 32]) -> (Vec<u8>, [u8; 32]) fails { Crypto.Error } { fail .Unsupported }
+    fn ml_kem_unwrap(_seed: [u8], _cipher: [u8]) -> [u8; 32] fails { Crypto.Error } { fail .Unsupported }
+}
+
+test "after a failure, no file can leave out a piece" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let to = Identity.new_x25519()?.recipient()?
+        provide { FailsOnce(std.sync.Atomic.new(0u64)) } {
+            let out = std.bytes.Bytes.new()
+            let encryptor = Encryptor.start([to], .Binary, mut out)?
+            let written = out.len()
+            let plain = some_bytes(2 * PIECE)
+            assert (try encryptor.push(plain, mut out)) is .Err(Error.Crypto)
+            assert (try encryptor.push(plain, mut out)) is .Err(Error.Crypto)
+            assert (try Encryptor.finish(move encryptor, mut out)) is .Err(Error.Crypto)
+            assert out.len() == written
+        }
+    }
+}
+
+/// The parts of an empty file that must be new every time: its file key, the share or salt, and the
+/// nonce of its contents.
+fn fresh_parts(own: Identity) -> (Vec<u8>, str, Vec<u8>) needs { Crypto, std.sys.Random } fails { Error } {
+    let file = encrypt(b"", [own.recipient()?.with_work(1)?])?
+    let signed = file.len() - TAG - FILE_NONCE
+    let header = Header.parse(file.view_of()[..signed])?
+    let file_key = find_file_key([own.clone()], header.stanzas)?
+    (file_key.to_vec(), header.stanzas[0].args[0].clone(), file.view_of()[signed..signed + FILE_NONCE].to_vec())
+}
+
+test "no two files share a key, a share, a salt or a nonce" {
+    provide { Unaudited, std.sys.Random.Live } {
+        for own in [Identity.new_x25519()?, Identity.from_passphrase("x")?] {
+            let (key, share, nonce) = fresh_parts(own)?
+            let (other_key, other_share, other_nonce) = fresh_parts(own)?
+            assert key != other_key
+            assert share != other_share
+            assert nonce != other_nonce
+        }
     }
 }

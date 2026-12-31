@@ -51,4 +51,25 @@ head -c 200000 theirs.age >cut.age
 if ./file decrypt key.txt cut.age cut 2>/dev/null; then echo "a file that is cut off was opened" >&2; exit 1; fi
 test ! -e cut
 test ! -e cut.part
+echo mine >cut.part
+if ./file decrypt key.txt theirs.age cut 2>/dev/null; then echo "a file of somebody else was replaced" >&2; exit 1; fi
+test "$(sed -n 1p cut.part)" = mine
+
+# An encryptor that could be cloned would use the same nonces twice.
+cat >"$work/pure/main.blood" <<'BLOOD'
+namespace hello
+
+fn main() fails { carnage.Error } {
+    provide { std.sys.Host, carnage.Unaudited } {
+        let out = std.bytes.Bytes.new()
+        let first = carnage.Encryptor.start([carnage.Identity.new_x25519()?.recipient()?], .Binary, mut out)?
+        let second = first.clone()
+        carnage.Encryptor.finish(move first, mut out)?
+        carnage.Encryptor.finish(move second, mut out)?
+    }
+}
+BLOOD
+cd "$work/pure"
+if blood check >said 2>&1; then echo "an encryptor can be cloned" >&2; exit 1; fi
+grep -q not_copyable said
 echo "ok"

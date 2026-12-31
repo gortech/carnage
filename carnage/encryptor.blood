@@ -15,11 +15,13 @@ pub enum Form {
 /// clears as it likes. Without [[Encryptor.finish]] the file is cut off, and nobody can read its end.
 pub struct Encryptor {
     priv key: [u8; 32]
-    priv count: u64
+    /// A Cell cannot be cloned, so an encryptor cannot either. Two copies would use the same nonces.
+    priv count: std.cell.Cell<u64>
     /// The start of the next piece. A full one waits here, because the last piece is sealed differently.
     priv held: Vec<u8>
     priv form: Form
     priv text: TextWriter
+    priv failed: Option<Error>
 }
 
 /// Starts a file that each of `recipients` can open.
@@ -34,7 +36,7 @@ pub fn Encryptor.start(recipients: [Recipient], form: Form, mut out: std.bytes.B
     let nonce = random(FILE_NONCE)?
     let key = payload_key(file_key, nonce[..FILE_NONCE])?
     head.push_bytes(nonce[..FILE_NONCE])
-    let encryptor = Encryptor { key, count: 0, held: [], form, text: TextWriter { held: [] } }
+    let encryptor = Encryptor { key, count: std.cell.Cell.new(0), held: [], form, text: TextWriter { held: [] }, failed: .None }
     if form is .Text { out.push_str("$BEGIN_LINE\n") }
     encryptor.write(head, mut out)
     encryptor
@@ -57,13 +59,24 @@ priv fn Encryptor.write(mut e: Encryptor, bytes: [u8], mut out: std.bytes.Bytes)
 }
 
 priv fn Encryptor.seal(mut e: Encryptor, plain: [u8], last: bool, mut out: std.bytes.Bytes) needs { Crypto } fails { Error } {
-    let sealed = seal_vec(e.key, piece_nonce(e.count, last), plain) catch { cause => fail as_error(cause) }
-    e.count += 1
+    let sealed = seal_vec(e.key, piece_nonce(e.count.get(), last), plain) catch { cause => fail as_error(cause) }
+    e.count.set(e.count.get() + 1)
     e.write(sealed, mut out)
 }
 
-/// Encrypts the next bytes of the file.
+/// Encrypts the next bytes of the file. After a failure, every later call fails in the same way.
 pub fn Encryptor.push(mut e: Encryptor, plain: [u8], mut out: std.bytes.Bytes) needs { Crypto } fails { Error } {
+    if e.failed is .Some(cause) { fail cause }
+    e.take(plain, mut out) catch {
+        cause => {
+            std.mem.volatile_zero(mut e.key)
+            e.failed = .Some(cause)
+            fail cause
+        }
+    }
+}
+
+priv fn Encryptor.take(mut e: Encryptor, plain: [u8], mut out: std.bytes.Bytes) needs { Crypto } fails { Error } {
     let at: u64 = 0
     while at < plain.len() {
         if e.held.len() == PIECE {
@@ -84,6 +97,7 @@ pub fn Encryptor.push(mut e: Encryptor, plain: [u8], mut out: std.bytes.Bytes) n
 /// Encrypts what is left and ends the file.
 pub fn Encryptor.finish(move e: Encryptor, mut out: std.bytes.Bytes) needs { Crypto } fails { Error } {
     defer std.mem.volatile_zero(mut e.key)
+    if e.failed is .Some(cause) { fail cause }
     let rest = std.mem.take(mut e.held)
     e.seal(rest, true, mut out)?
     if e.form is .Text { TextWriter.finish(mut e.text, mut out) }
