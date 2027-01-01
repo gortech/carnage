@@ -127,10 +127,11 @@ whether the file is complete. The example writes to a second file first, and ren
 - **Secrets stay in memory for a while.** Keys and passphrases never appear in an error or when you print a value.
   `finish` and `cancel` erase the key of the file, but copies from calculating and using it can remain, and the keys you
   give the library are not erased.
-- **A crash erases nothing,** and neither does Ctrl+C. If that matters, your program can catch Ctrl+C and turn off core
-  dumps, which save the whole memory after a crash. An encrypted disk also protects what the system moves there.
-- **Blood overlooks a forgotten end in rare cases.** So do not put a call that can fail inside the call to `finish` or
-  `cancel`. Call it before.
+- **A crash erases nothing,** and neither does Ctrl+C. If that matters, your program can catch Ctrl+C and, with a little C
+  code, turn off core dumps, which save the whole memory after a crash. An encrypted disk also protects what the system
+  moves there.
+- **Blood overlooks a forgotten end in rare cases.** So do not put a call that can fail inside a call that takes an
+  `Encryptor` or a `Decryptor`, such as `finish`. Call it before.
 - **It can only ask for random numbers.** It cannot open files, use the network or start other programs, and Blood checks
   that. Whatever needs more, such as plugins or hardware keys, belongs in a package of its own. AWS-LC is C code, which
   Blood cannot check.
