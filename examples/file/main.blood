@@ -17,18 +17,19 @@ fn encrypt(source: std.os.Fd, target: std.os.Fd, recipient: carnage.Recipient) n
     std.sys.Fs.write_all(target, out)?
 }
 
-/// One line that a person types unseen, or that another program sends.
+/// One line that a person types unseen, or that another program sends. Its last line may lack the line feed.
 fn read_passphrase() -> std.bytes.Bytes needs { std.sys.Stdio, std.sys.Tty } fails { std.sys.IoError } {
     if std.sys.Stdio.is_tty(0) { return std.sys.Tty.prompt_no_echo("Passphrase: ", LONGEST_PASSPHRASE)? }
     let line = std.bytes.Bytes.new()
     // One byte at a time, so that the next line stays there for the next try.
-    while line.len() < LONGEST_PASSPHRASE && std.sys.Stdio.read_in_max(mut line, 1)? > 0 {
+    while line.len() <= LONGEST_PASSPHRASE && std.sys.Stdio.read_in_max(mut line, 1)? > 0 {
         if line.view_of().ends_with("\n") {
             line.truncate(line.len() - 1)
             return line
         }
     }
-    fail std.sys.IoError { path: "<stdin>", kind: .UnexpectedEof }
+    if line.is_empty() { fail std.sys.IoError { path: "<stdin>", kind: .UnexpectedEof } }
+    line
 }
 
 /// Opens a file that has shown its locks: with a passphrase if it needs one, and otherwise with the key file.

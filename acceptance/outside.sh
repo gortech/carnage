@@ -59,12 +59,13 @@ test "$(sed -n 1p cut.part)" = mine
 locked() { AGE_PASSPHRASE=right AGE_PASSPHRASE_WORK_FACTOR=$1 age -e -j batchpass -o "locked$1.age" plain; }
 locked 10
 locked 19
-printf 'wrong\nright\n' | ./file decrypt no-such-file locked10.age opened 2>/dev/null
+printf 'wrong\nright' | ./file decrypt no-such-file locked10.age opened 2>/dev/null
 cmp opened plain
 refused() { if ./file decrypt no-such-file "$1" refused 2>said; then echo "$1 was opened" >&2; exit 1; fi; test ! -e refused; test ! -e refused.part; }
 printf 'wrong\nwrong\nwrong\nright\n' | refused locked10.age
 grep -q NoMatch said
 printf 'wrong\n' | refused locked10.age
+grep -q stdin said
 # Nobody is asked for a passphrase that could not open the file anyway.
 refused locked19.age </dev/null
 grep -q WorkFactor said
