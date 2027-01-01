@@ -1,5 +1,6 @@
 // The few functions of AWS-LC that encage needs, with every length checked and every secret on the
-// stack cleared. Each returns 1, or 0 after clearing its output.
+// stack cleared. Each returns 1, or 0 after clearing its output. encage_unseal returns 0 if the sealed bytes,
+// their key or a length is wrong, and -1 if something else failed.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -76,11 +77,13 @@ int32_t encage_unseal(const uint8_t *key, size_t key_len, const uint8_t *nonce, 
     EVP_AEAD_CTX_zero(&ctx);
     size_t written = 0;
     uint8_t empty = 0;
-    int ok = EVP_AEAD_CTX_init(&ctx, EVP_aead_chacha20_poly1305(), key, key_len, TAG_LEN, NULL) == 1 &&
+    int ready = EVP_AEAD_CTX_init(&ctx, EVP_aead_chacha20_poly1305(), key, key_len, TAG_LEN, NULL) == 1;
+    int ok = ready &&
              EVP_AEAD_CTX_open(&ctx, out_len == 0 ? &empty : out, &written, out_len, nonce, nonce_len, sealed, sealed_len, NULL, 0) == 1 &&
              written == out_len;
     EVP_AEAD_CTX_cleanup(&ctx);
-    return done(ok, out, out_len);
+    int32_t answer = done(ok, out, out_len);
+    return ready ? answer : -1;
 }
 
 int32_t encage_scrypt(const uint8_t *password, size_t password_len, const uint8_t *salt, size_t salt_len,

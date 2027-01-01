@@ -1,0 +1,302 @@
+namespace encage
+
+/// Everything that comes back from `file` and what is damaged, if `d` allows damage. Gives `key` when the file
+/// waits for it.
+fn rescued_with(move d: Decryptor, file: [u8], step: u64, key: Identity) -> (Vec<u8>, Damage) needs { Crypto } fails { Error } {
+    let out = std.bytes.Bytes.new()
+    {
+        errdefer Decryptor.cancel(move d)
+        let at: u64 = 0
+        while at < file.len() {
+            let end = std.num.min(at + step, file.len())
+            d.push(file[at..end], mut out)?
+            if d.locks() is .Some(_) { d.unlock([key.clone()], mut out)? }
+            at = end
+        }
+    }
+    let damage = Decryptor.finish_damaged(move d, mut out)?
+    (out.into_vec(), damage)
+}
+
+fn allowing(key: Identity) -> Decryptor {
+    let d = Decryptor.start([key.clone()])
+    d.allow_damage()
+    d
+}
+
+/// The same in small steps, in steps of one piece and as a whole.
+fn rescued(file: [u8], key: Identity) -> (Vec<u8>, Damage) needs { Crypto, std.test.Asserts } fails { Error } {
+    let whole = rescued_with(allowing(key), file, file.len() + 1, key)?
+    for step in [1_000u64, SEALED_PIECE] { assert rescued_with(allowing(key), file, step, key)? == whole }
+    whole
+}
+
+/// Why nothing comes back, or None if something does.
+fn rescue_refusal(file: [u8], key: Identity) -> Option<Error> needs { Crypto } { (try { rescued_with(allowing(key), file, 1_000, key)? }).err() }
+
+/// Why the normal end refuses `file` although damage is allowed, or None if it does not.
+fn strict_refusal(file: [u8], key: Identity) -> Option<Error> needs { Crypto } {
+    (try {
+        let out = std.bytes.Bytes.new()
+        let d = allowing(key)
+        {
+            errdefer Decryptor.cancel(move d)
+            d.push(file, mut out)?
+        }
+        Decryptor.finish(move d, mut out)?
+    }).err()
+}
+
+/// Changes one byte in the piece with this number, in a file whose first piece starts at `start`.
+fn break_piece(mut file: Vec<u8>, start: u64, number: u64) {
+    let at = start + number * SEALED_PIECE + 9
+    file[at] = file[at] ^ 1
+}
+
+fn with_zeros(plain: [u8], holes: Vec<Span>) -> Vec<u8> {
+    let out = plain.to_vec()
+    for hole in holes { for i in hole.at..hole.at + hole.len { out[i] = 0 } }
+    out
+}
+
+fn with_more(file: [u8], count: u64) -> Vec<u8> {
+    let out = file.to_vec()
+    out.push_bytes(some_bytes(count))
+    out
+}
+
+fn without_byte(file: [u8], at: u64) -> Vec<u8> {
+    let out = file[..at].to_vec()
+    out.push_bytes(file[at + 1..])
+    out
+}
+
+test "only the damaged pieces are lost, and zeros take their place" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let key = Identity.new_x25519()?
+        let plain = some_bytes(6 * PIECE + 3_000)
+        let whole = encrypt(plain, [key.recipient()?])?
+        let start = whole.len() - plain.len() - 7 * TAG
+        // The damaged pieces, and the holes that they leave. Those of pieces side by side are one.
+        let cases: Vec<(Vec<u64>, Vec<Span>)> = [
+            ([2], [Span { at: 131_072, len: 65_536 }]),
+            ([0], [Span { at: 0, len: PIECE }]),
+            ([1, 2], [Span { at: PIECE, len: 131_072 }]),
+            ([1, 3], [Span { at: PIECE, len: PIECE }, Span { at: 3 * PIECE, len: PIECE }]),
+            ([6], [Span { at: 6 * PIECE, len: 3_000 }]),
+            ([2, 5, 6], [Span { at: 2 * PIECE, len: PIECE }, Span { at: 5 * PIECE, len: PIECE + 3_000 }]),
+        ]
+        for (pieces, holes) in cases {
+            let file = whole.clone()
+            for number in pieces { break_piece(mut file, start, number) }
+            let (out, damage) = rescued(file, key)?
+            assert damage == Damage { intact: false, end_seen: !pieces.contains(6), holes: holes.clone() }
+            assert out == with_zeros(plain, holes)
+            assert strict_refusal(file, key) is .Some(Error.Payload)
+        }
+    }
+}
+
+test "a file without damage comes back as it is" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let key = Identity.new_x25519()?
+        for len in [0u64, 1, PIECE - 1, PIECE, PIECE + 1, 2 * PIECE] {
+            let plain = some_bytes(len)
+            let file = encrypt(plain, [key.recipient()?])?
+            assert rescued(file, key)? == (plain.clone(), Damage { intact: true, end_seen: true, holes: [] })
+            assert strict_refusal(file, key) is .None
+            // Without permission for damage, the other end still tells the truth.
+            assert rescued_with(Decryptor.start([key.clone()]), file, 1_000, key)? == (plain, Damage { intact: true, end_seen: true, holes: [] })
+        }
+    }
+}
+
+test "a file that was cut off is never intact, wherever the cut is" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let key = Identity.new_x25519()?
+        let plain = some_bytes(3 * PIECE)
+        let file = encrypt(plain, [key.recipient()?])?
+        let second_end = file.len() - SEALED_PIECE
+        // How much is left of the third piece, and how many zeros that gives.
+        for (left, zeros) in [(0u64, 0u64), (1, 0), (15, 0), (16, 0), (17, 1), (5_016, 5_000), (SEALED_PIECE - 1, PIECE - 1)] {
+            let cut = file.view_of()[..second_end + left]
+            let holes: Vec<Span> = if zeros == 0 { [] } else { [Span { at: 2 * PIECE, len: zeros }] }
+            let (out, damage) = rescued(cut, key)?
+            assert out == with_zeros(plain.view_of()[..2 * PIECE + zeros], holes)
+            assert damage == Damage { intact: false, end_seen: false, holes }
+            assert strict_refusal(cut, key) is .Some(Error.Payload)
+        }
+    }
+}
+
+test "damage in the middle and a cut off end leave the other pieces" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let key = Identity.new_x25519()?
+        let plain = some_bytes(6 * PIECE + 3_000)
+        let file = encrypt(plain, [key.recipient()?])?
+        break_piece(mut file, file.len() - plain.len() - 7 * TAG, 2)
+        let (out, damage) = rescued(file.view_of()[..file.len() - 1_000], key)?
+        let holes = [Span { at: 2 * PIECE, len: PIECE }, Span { at: 6 * PIECE, len: 2_000 }]
+        assert out == with_zeros(plain.view_of()[..6 * PIECE + 2_000], holes.to_vec())
+        assert damage == Damage { intact: false, end_seen: false, holes: holes.to_vec() }
+    }
+}
+
+test "bytes after a full last piece lose nothing, but the file is not intact" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let key = Identity.new_x25519()?
+        let plain = some_bytes(2 * PIECE)
+        let file = encrypt(plain, [key.recipient()?])?
+        for count in [1u64, 70_000] {
+            let longer = with_more(file, count)
+            assert rescued(longer, key)? == (plain.clone(), Damage { intact: false, end_seen: true, holes: [] })
+            assert strict_refusal(longer, key) is .Some(Error.Payload)
+        }
+    }
+}
+
+test "bytes after a short last piece lose that piece" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let key = Identity.new_x25519()?
+        let plain = some_bytes(2 * PIECE + 500)
+        let file = encrypt(plain, [key.recipient()?])?
+        for count in [1u64, 70_000] {
+            let (out, damage) = rescued(with_more(file, count), key)?
+            assert out.view_of()[..2 * PIECE] == plain.view_of()[..2 * PIECE]
+            assert !damage.intact && !damage.end_seen
+            assert damage.holes == [Span { at: 2 * PIECE, len: out.len() - 2 * PIECE }]
+        }
+        assert rescue_refusal(with_more(encrypt(b"hello", [key.recipient()?])?, 1), key) is .Some(Error.Payload)
+    }
+}
+
+test "pieces at another place than their own are lost, and without one that is left it fails" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let key = Identity.new_x25519()?
+        let plain = some_bytes(3 * PIECE + 5)
+        let file = encrypt(plain, [key.recipient()?])?
+        let first = file.len() - plain.len() - 4 * TAG
+        let (second, third) = (first + SEALED_PIECE, first + 2 * SEALED_PIECE)
+        let bytes = file.view_of()
+        let swapped = bytes[..first].to_vec()
+        swapped.push_bytes(bytes[second..third])
+        swapped.push_bytes(bytes[first..second])
+        swapped.push_bytes(bytes[third..])
+        let holes = [Span { at: 0, len: 2 * PIECE }]
+        assert rescued(swapped, key)? == (with_zeros(plain, holes.to_vec()), Damage { intact: false, end_seen: true, holes: holes.to_vec() })
+        // A byte is missing right after the first piece, so only that one is still in its place.
+        let (out, damage) = rescued(without_byte(file, second), key)?
+        assert out.view_of()[..PIECE] == plain.view_of()[..PIECE]
+        assert damage.holes == [Span { at: PIECE, len: out.len() - PIECE }]
+        assert rescue_refusal(without_byte(file, first + 5), key) is .Some(Error.Payload)
+        // Nothing is left of the contents at all.
+        assert rescue_refusal(bytes[..first], key) is .Some(Error.Payload)
+    }
+}
+
+test "headers, keys and the text form fail as without permission for damage" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let key = Identity.new_x25519()?
+        let file = encrypt(some_bytes(PIECE + 5), [key.recipient()?])?
+        let start = file.len() - PIECE - 5 - 2 * TAG
+        assert rescue_refusal(file, Identity.new_x25519()?) is .Some(Error.NoMatch)
+        assert rescue_refusal(file.view_of()[..start - 1], key) is .Some(Error.Header)
+        let changed = file.clone()
+        // The last character of the checksum has two bits that must be zero, so change one before it.
+        let at = start - FILE_NONCE - 10
+        changed[at] = if changed[at] == 'A' { 'B' } else { 'A' }
+        assert rescue_refusal(changed, key) is .Some(Error.HeaderChanged)
+
+        let plain = some_bytes(3 * PIECE)
+        let text = encrypt(plain, [key.recipient()?], .Text)?
+        let middle = text.len() / 2
+        while text[middle] == '\n' || text[middle] == 'A' { middle += 1 }
+        text[middle] = 'A'
+        let holes = [Span { at: PIECE, len: PIECE }]
+        assert rescued(text, key)? == (with_zeros(plain, holes.to_vec()), Damage { intact: false, end_seen: true, holes: holes.to_vec() })
+        text[middle] = '*'
+        assert rescue_refusal(text, key) is .Some(Error.Armor)
+    }
+}
+
+test "with the key later, damage that arrived with the header is a hole too" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let plain = some_bytes(2 * PIECE)
+        let file = encrypt(plain, [Recipient.from_passphrase("right")?.with_work(10)?])?
+        break_piece(mut file, file.len() - 2 * SEALED_PIECE, 0)
+        let d = waiting_for(file)?
+        let out = std.bytes.Bytes.new()
+        {
+            errdefer Decryptor.cancel(move d)
+            d.allow_damage()
+            assert (try d.unlock([Identity.from_passphrase("wrong")?], mut out)) is .Err(Error.NoMatch)
+            d.unlock([Identity.from_passphrase("right")?], mut out)?
+        }
+        let damage = Decryptor.finish_damaged(move d, mut out)?
+        let holes = [Span { at: 0, len: PIECE }]
+        assert damage == Damage { intact: false, end_seen: true, holes: holes.to_vec() }
+        assert out.into_vec() == with_zeros(plain, holes.to_vec())
+        let waiting = waiting_for(file)?
+        waiting.allow_damage()
+        assert (try Decryptor.finish_damaged(move waiting, mut std.bytes.Bytes.new())) is .Err(Error.NoMatch)
+    }
+}
+
+test "permission for damage does not undo a failure, and does not forget what it found" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let key = Identity.new_x25519()?
+        let file = encrypt(some_bytes(2 * PIECE), [key.recipient()?])?
+        break_piece(mut file, file.len() - 2 * SEALED_PIECE, 1)
+        let out = std.bytes.Bytes.new()
+        let late = Decryptor.start([key.clone()])
+        assert (try late.push(file, mut out)) is .Err(Error.Payload)
+        late.allow_damage()
+        assert (try late.push(b"x", mut out)) is .Err(Error.Payload)
+        assert (try Decryptor.finish_damaged(move late, mut out)) is .Err(Error.Payload)
+        // The first piece had already come out.
+        assert out.len() == PIECE
+        let twice = allowing(key)
+        {
+            errdefer Decryptor.cancel(move twice)
+            twice.push(file, mut out)?
+        }
+        twice.allow_damage()
+        assert Decryptor.finish_damaged(move twice, mut out)?.holes == [Span { at: PIECE, len: PIECE }]
+    }
+}
+
+/// Cannot open anything, for another reason than a wrong checksum.
+layer CannotOpen: Crypto needs { Crypto } {
+    fn unseal(_key: [u8; 32], _nonce: [u8; 12], _sealed: [u8], mut _out: [u8]) fails { Crypto.Error } { fail .Failed }
+    fn x25519(secret: [u8; 32], public: [u8; 32]) -> [u8; 32] fails { Crypto.Error } { Crypto.x25519(secret, public)? }
+    fn hmac_sha256(key: [u8], data: [u8]) -> [u8; 32] fails { Crypto.Error } { Crypto.hmac_sha256(key, data)? }
+    fn seal(key: [u8; 32], nonce: [u8; 12], plain: [u8], mut out: [u8]) fails { Crypto.Error } { Crypto.seal(key, nonce, plain, mut out)? }
+    fn scrypt(_password: [u8], _salt: [u8], _log_n: u8) -> [u8; 32] fails { Crypto.Error } { fail .Unsupported }
+    fn sha3_256(_data: [u8]) -> [u8; 32] fails { Crypto.Error } { fail .Unsupported }
+    fn shake256(_data: [u8], mut _out: [u8]) fails { Crypto.Error } { fail .Unsupported }
+    fn ml_kem_public(_seed: [u8]) -> Vec<u8> fails { Crypto.Error } { fail .Unsupported }
+    fn ml_kem_wrap(_public: [u8], _random: [u8; 32]) -> (Vec<u8>, [u8; 32]) fails { Crypto.Error } { fail .Unsupported }
+    fn ml_kem_unwrap(_seed: [u8], _cipher: [u8]) -> [u8; 32] fails { Crypto.Error } { fail .Unsupported }
+}
+
+test "a failure of the cryptography is no damage" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let key = Identity.new_x25519()?
+        // One file with a full piece, which fails at once, and one that only fails at the end.
+        for len in [PIECE + 5, 5u64] {
+            let file = encrypt(some_bytes(len), [key.recipient()?])?
+            let start = file.len() - len - (len / PIECE + 1) * TAG
+            let d = allowing(key)
+            let out = std.bytes.Bytes.new()
+            {
+                errdefer Decryptor.cancel(move d)
+                d.push(file.view_of()[..start], mut out)?
+            }
+            provide { CannotOpen } {
+                assert ((try d.push(file.view_of()[start..], mut out)) is .Err(Error.Crypto)) == (len > PIECE)
+                assert (try Decryptor.finish_damaged(move d, mut out)) is .Err(Error.Crypto)
+            }
+            assert out.is_empty()
+        }
+    }
+}

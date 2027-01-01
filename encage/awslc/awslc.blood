@@ -34,7 +34,9 @@ pub layer Live: encage.Crypto needs { Sys } {
         check(Sys.seal(key, nonce, plain, mut out))?
     }
     fn unseal(key: [u8; 32], nonce: [u8; 12], sealed: [u8], mut out: [u8]) fails { encage.Crypto.Error } {
-        if Sys.unseal(key, nonce, sealed, mut out) != 1 { fail encage.Crypto.Error.BadTag }
+        let answer = Sys.unseal(key, nonce, sealed, mut out)
+        if answer == 0 { fail encage.Crypto.Error.BadTag }
+        check(answer)?
     }
     fn scrypt(password: [u8], salt: [u8], log_n: u8) -> [u8; 32] fails { encage.Crypto.Error } {
         let out: [u8; 32] = [0u8; 32]

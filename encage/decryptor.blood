@@ -26,10 +26,35 @@ priv struct Waiting {
     locks: Vec<Lock>
 }
 
+/// What [[Decryptor.finish_damaged]] says about a file.
+@derive(Eq, Show)
+pub struct Damage {
+    /// Whether the file is complete and unchanged, so that [[Decryptor.finish]] accepts it. A file without
+    /// holes can still be damaged, for example if it was cut off exactly between two pieces.
+    intact: bool
+    /// Whether the last piece is genuine. Otherwise nobody knows how long the contents were.
+    end_seen: bool
+    /// Where the output has zeros instead of contents, in order. If the end was not seen, the last one can be
+    /// longer or shorter than what was there.
+    holes: Vec<Span>
+}
+
+priv fn Damage.add_hole(mut damage: Damage, at: u64, len: u64) {
+    damage.intact = false
+    if len == 0 { return }
+    let count = damage.holes.len()
+    if count > 0 && damage.holes[count - 1].at + damage.holes[count - 1].len == at {
+        damage.holes[count - 1].len += len
+        return
+    }
+    damage.holes.push(Span { at, len })
+}
+
 /// Decrypts a file piece by piece, in either form. Every call adds what it could decrypt to `out`.
 ///
 /// Those bytes are what the sender wrote, but only [[Decryptor.finish]] tells whether the file is
-/// complete. When it or any other call fails, discard everything that came before.
+/// complete. When it or any other call fails, discard everything that came before. Only after
+/// [[Decryptor.allow_damage]] can there be zeros in between, to get back what is left of a damaged file.
 ///
 /// End it with [[Decryptor.finish]], or with [[Decryptor.cancel]] if the program gives up. Blood refuses
 /// a program that forgets both. To read only parts of a file, turn it into a [[Reader]] with
@@ -51,6 +76,9 @@ pub linear struct Decryptor {
     priv key: std.crypto.Secret<HeldKey>
     priv count: u64
     priv failed: Option<Error>
+    /// Whether the program goes on after a damaged piece.
+    priv allows_damage: bool
+    priv damage: Damage
 }
 
 /// Starts a file that one of `identities` can open.
@@ -62,8 +90,22 @@ pub fn Decryptor.start(move identities: Vec<Identity>) -> Decryptor { new_decryp
 pub fn Decryptor.start_without_keys() -> Decryptor { new_decryptor(.None) }
 
 priv fn new_decryptor(move identities: Option<Vec<Identity>>) -> Decryptor {
-    Decryptor { identities, waiting: .None, place: .Start, form: .Binary, text: TextReader {}, held: [], line: 0, start: 0, key: std.crypto.Secret.new(HeldKey { bytes: [0u8; 32] }), count: 0, failed: .None }
+    Decryptor { identities, waiting: .None, place: .Start, form: .Binary, text: TextReader {}, held: [], line: 0, start: 0, key: std.crypto.Secret.new(HeldKey { bytes: [0u8; 32] }), count: 0, failed: .None, allows_damage: false, damage: Damage { intact: true, end_seen: false, holes: [] } }
 }
+
+/// Goes on when a piece of the contents is damaged, from now on. Call it before the first
+/// [[Decryptor.push]], and end the file with [[Decryptor.finish_damaged]].
+///
+/// A file consists of pieces of 64 KiB. Each damaged piece gives zeros instead, so that everything after it stays
+/// in its place, and every other byte is what the sender wrote. Only use this for a file that does not open in the
+/// normal way, because whoever can damage a file also chooses what is missing.
+///
+/// A damaged header is still a failure. If bytes are missing in the file or were added, every piece that is no
+/// longer in its place is lost, and so is a last piece of less than 64 KiB with more bytes after it. Each hole
+/// needs a little memory until the end.
+///
+/// [[Decryptor.finish]] stays strict, and fails if anything was damaged.
+pub fn Decryptor.allow_damage(mut d: Decryptor) { d.allows_damage = true }
 
 /// What opens the file, while it waits for a key, and otherwise nothing. Any one of the locks is enough.
 ///
@@ -118,6 +160,47 @@ pub fn Decryptor.cancel(move d: Decryptor) {
 /// after a failure.
 pub fn Decryptor.finish(move d: Decryptor, mut out: std.bytes.Bytes) needs { Crypto } fails { Error } {
     defer Decryptor.cancel(move d)
+    d.take_rest(mut out)?
+    if !d.damage.intact { fail Error.Payload }
+    if d.place is .Ended { return }
+    // Only an empty file has an empty last piece.
+    if d.held.len() < TAG || (d.held.len() == TAG && d.count > 0) { fail Error.Payload }
+    if !unseal(d.key, d.count, true, d.held, mut out)? { fail Error.Payload }
+}
+
+/// Ends a file after [[Decryptor.allow_damage]], wipes the key, and says what is damaged. Nothing is left to
+/// cancel, also after a failure.
+///
+/// It fails with [[Error.Payload]] if not one piece is genuine. Then discard what came before, which is only
+/// zeros.
+pub fn Decryptor.finish_damaged(move d: Decryptor, mut out: std.bytes.Bytes) -> Damage needs { Crypto } fails { Error } {
+    defer Decryptor.cancel(move d)
+    d.take_rest(mut out)?
+    let damage = d.damage.clone()
+    let covered = d.count * PIECE
+    damage.end_seen = d.place is .Ended
+    if !damage.end_seen && d.held.len() >= TAG {
+        let len = d.held.len() - TAG
+        damage.end_seen = unseal(d.key, d.count, true, d.held, mut out)?
+        if !damage.end_seen {
+            damage.add_hole(covered, len)
+            out.resize(out.len() + len, 0)
+            covered += len
+        }
+        // Only an empty file has an empty last piece.
+        if len == 0 && d.count > 0 { damage.intact = false }
+    }
+    if !damage.end_seen {
+        damage.intact = false
+        let lost: u64 = 0
+        for hole in damage.holes { lost += hole.len }
+        if lost == covered { fail Error.Payload }
+    }
+    damage
+}
+
+/// Decrypts what a text form still holds, and fails if the contents have not started.
+priv fn Decryptor.take_rest(mut d: Decryptor, mut out: std.bytes.Bytes) needs { Crypto } fails { Error } {
     if d.failed is .Some(e) { fail e }
     if d.form is .Text && !(d.place is .Locked) {
         let binary = std.bytes.Bytes.new()
@@ -127,13 +210,7 @@ pub fn Decryptor.finish(move d: Decryptor, mut out: std.bytes.Bytes) needs { Cry
     match d.place {
         .Start | .Header | .Nonce => fail Error.Header,
         .Locked => fail Error.NoMatch,
-        .Ended => {}
-        .Pieces => {
-            // Only an empty file has an empty last piece.
-            if d.held.len() < TAG || (d.held.len() == TAG && d.count > 0) { fail Error.Payload }
-            let rest = std.mem.take(mut d.held)
-            if !unseal(d.key, d.count, true, rest, mut out)? { fail Error.Payload }
-        }
+        .Pieces | .Ended => {}
     }
 }
 
@@ -212,7 +289,11 @@ priv fn Decryptor.take_binary(mut d: Decryptor, bytes: [u8], mut out: std.bytes.
                     d.open_full(full, mut out)?
                 }
             }
-            .Ended => fail Error.Payload,
+            .Ended => {
+                if !d.allows_damage { fail Error.Payload }
+                d.damage.intact = false
+                return
+            }
         }
     }
 }
@@ -258,8 +339,14 @@ priv fn Decryptor.open_full(mut d: Decryptor, sealed: [u8], mut out: std.bytes.B
         d.count += 1
         return
     }
-    if !unseal(d.key, d.count, true, sealed, mut out)? { fail Error.Payload }
-    d.place = .Ended
+    if unseal(d.key, d.count, true, sealed, mut out)? {
+        d.place = .Ended
+        return
+    }
+    if !d.allows_damage { fail Error.Payload }
+    d.damage.add_hole(d.count * PIECE, PIECE)
+    out.resize(out.len() + PIECE, 0)
+    d.count += 1
 }
 
 /// Adds the contents of the piece with this number to `out` if they are genuine.

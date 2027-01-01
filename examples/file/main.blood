@@ -59,10 +59,12 @@ fn unlock(mut decryptor: encage.Decryptor, locks: Vec<encage.Lock>, key_file: st
     }
 }
 
-fn decrypt(source: std.os.Fd, target: std.os.Fd, key_file: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, encage.Crypto } fails { std.sys.IoError, std.Malformed, encage.Error } {
+/// With `damaged`, goes on after a damaged piece, and says what is damaged.
+fn decrypt(source: std.os.Fd, target: std.os.Fd, key_file: str, damaged: bool) -> Option<encage.Damage> needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, encage.Crypto } fails { std.sys.IoError, std.Malformed, encage.Error } {
     let bytes = std.bytes.Bytes.new()
     let out = std.bytes.Bytes.new()
     let decryptor = encage.Decryptor.start_without_keys()
+    if damaged { decryptor.allow_damage() }
     {
         errdefer encage.Decryptor.cancel(move decryptor)
         while std.sys.Fs.read_some_max(source, mut bytes, STEP)? > 0 {
@@ -73,9 +75,22 @@ fn decrypt(source: std.os.Fd, target: std.os.Fd, key_file: str) needs { std.sys.
             out.clear()
         }
     }
-    // Only now is it certain that the file is complete.
-    encage.Decryptor.finish(move decryptor, mut out)?
+    // Only now is it certain whether the file is complete.
+    let damage: Option<encage.Damage> = if damaged {
+        .Some(encage.Decryptor.finish_damaged(move decryptor, mut out)?)
+    } else {
+        encage.Decryptor.finish(move decryptor, mut out)?
+        .None
+    }
     std.sys.Fs.write_all(target, out)?
+    damage
+}
+
+/// Tells a person what is missing in a rescued file. How much was there before is not known if the end is missing.
+fn report(damage: encage.Damage) needs { std.sys.Stdio } {
+    for hole in damage.holes { std.sys.Stdio.eprintln("damaged: ${hole.len} zeros from ${hole.at} on") }
+    if !damage.end_seen { std.sys.Stdio.eprintln("the end is missing or damaged, so the length may be wrong") }
+    if !damage.intact { std.sys.Stdio.eprintln("this file is damaged") }
 }
 
 /// Reads the start and the last piece of the file, and nothing between them.
@@ -118,18 +133,25 @@ fn print_part(path: str, key_file: str, start: u64, len: u64) needs { std.sys.Fs
     std.sys.Stdio.write_out(out)?
 }
 
-/// Writes to a new file beside the target first, so that the target never holds a part of a damaged file.
-fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Tty, encage.Crypto } fails { std.sys.IoError, std.Malformed, encage.Error } {
+/// Writes to a new file beside the target first, so that only `rescue` can leave a part of a damaged file there.
+/// Gives false if the file is damaged.
+fn run(args: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Tty, encage.Crypto } fails { std.sys.IoError, std.Malformed, encage.Error } {
+    // What is lost in a damaged file must not replace a good copy, or the damaged file itself.
+    if args[0] == "rescue" && std.sys.Fs.exists(args[3])? { fail std.sys.IoError { path: args[3].clone(), kind: .Exists } }
     let part = "${args[3]}.part"
     let source = std.sys.Fs.open(args[2], .Read)?
     defer std.sys.Fs.close_quiet(move source)
     let target = std.sys.Fs.open(part, .CreateNew)?
     errdefer { let _ = try std.sys.Fs.remove(part) }
+    let damage: Option<encage.Damage> = .None
     {
         defer std.sys.Fs.close(move target)?
-        if args[0] == "encrypt" { encrypt(source, target, encage.Recipient.parse(args[1])?)? } else { decrypt(source, target, args[1])? }
+        if args[0] == "encrypt" { encrypt(source, target, encage.Recipient.parse(args[1])?)? } else { damage = decrypt(source, target, args[1], args[0] == "rescue")? }
     }
     std.sys.Fs.rename(part, args[3])?
+    let .Some(found) = damage else { return true }
+    report(found)
+    found.intact
 }
 
 /// The start and the length in `part KEY-FILE FROM START LENGTH`, or None for anything else.
@@ -142,13 +164,16 @@ fn main() -> u8 {
     provide { std.sys.Host, encage.awslc.Sys, encage.awslc.Live } {
         let args = std.os.args()
         let part = part_asked(args)
-        if part is .None && (args.len() != 4 || !(args[0] == "encrypt" || args[0] == "decrypt")) {
-            std.sys.Stdio.eprintln("encrypt PUBLIC-KEY FROM TO, decrypt KEY-FILE FROM TO, or part KEY-FILE FROM START LENGTH")
+        if part is .None && (args.len() != 4 || !(args[0] == "encrypt" || args[0] == "decrypt" || args[0] == "rescue")) {
+            std.sys.Stdio.eprintln("encrypt PUBLIC-KEY FROM TO, decrypt KEY-FILE FROM TO, rescue KEY-FILE FROM TO, or part KEY-FILE FROM START LENGTH")
             return 2
         }
         try {
-            if part is .Some((start, len)) { print_part(args[2], args[1], start, len)? } else { run(args)? }
-            0
+            if part is .Some((start, len)) {
+                print_part(args[2], args[1], start, len)?
+                return 0
+            }
+            if run(args)? { 0 } else { 1 }
         } catch {
             std.sys.IoError { path, kind } => {
                 std.sys.Stdio.eprintln("$path: $kind")
