@@ -106,6 +106,10 @@ blood run examples/file -- encrypt "$(age-keygen -y key.txt)" LICENSE LICENSE.ag
 blood run examples/file -- decrypt key.txt LICENSE.age LICENSE.copy
 ```
 
+**Ask for a passphrase only when a file needs one.** Start with `Decryptor.start_without_keys()`, and push the file until
+`locks()` shows which kinds of keys open it. Then give a key with `unlock`. After a wrong passphrase, call `unlock` again
+with the next one. The locks are only a claim until a key has opened the file, because anybody can change them.
+
 **When decrypting fails, discard what you already have.** Every piece is genuine, but only the end shows whether the file is
 complete. The example writes to a second file first, and renames it at the end.
 

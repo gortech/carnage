@@ -2,7 +2,7 @@
 Package {
     name: "file"
     entry: "file.main"
-    caps: [.Env, .Fs, .Random, .Stdio]
+    caps: [.Env, .Fs, .Random, .Stdio, .Tty]
     deps: [
         Dep { name: "carnage", caps: [.Random] }
         Dep { name: "carnage.awslc", caps: [.Random], allow_ffi: true }

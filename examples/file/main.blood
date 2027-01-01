@@ -1,6 +1,7 @@
 namespace file
 
 const STEP: u64 = 65_536
+const LONGEST_PASSPHRASE: u64 = 1_024
 
 fn encrypt(source: std.os.Fd, target: std.os.Fd, recipient: carnage.Recipient) needs { std.sys.Fs, std.sys.Random, carnage.Crypto } fails { std.sys.IoError, carnage.Error } {
     let bytes = std.bytes.Bytes.new()
@@ -16,12 +17,50 @@ fn encrypt(source: std.os.Fd, target: std.os.Fd, recipient: carnage.Recipient) n
     std.sys.Fs.write_all(target, out)?
 }
 
-fn decrypt(source: std.os.Fd, target: std.os.Fd, move identities: Vec<carnage.Identity>) needs { std.sys.Fs, carnage.Crypto } fails { std.sys.IoError, carnage.Error } {
+/// One line that a person types unseen, or that another program sends.
+fn read_passphrase() -> std.bytes.Bytes needs { std.sys.Stdio, std.sys.Tty } fails { std.sys.IoError } {
+    if std.sys.Stdio.is_tty(0) { return std.sys.Tty.prompt_no_echo("Passphrase: ", LONGEST_PASSPHRASE)? }
+    let line = std.bytes.Bytes.new()
+    // One byte at a time, so that the next line stays there for the next try.
+    while line.len() < LONGEST_PASSPHRASE && std.sys.Stdio.read_in_max(mut line, 1)? > 0 {
+        if line.view_of().ends_with("\n") {
+            line.truncate(line.len() - 1)
+            return line
+        }
+    }
+    fail std.sys.IoError { path: "<stdin>", kind: .UnexpectedEof }
+}
+
+/// Opens a file that has shown its locks: with a passphrase if it needs one, and otherwise with the key file.
+fn unlock(mut decryptor: carnage.Decryptor, locks: Vec<carnage.Lock>, key_file: str, mut out: std.bytes.Bytes) needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, carnage.Crypto } fails { std.sys.IoError, std.Malformed, carnage.Error } {
+    let .Passphrase { work_factor } = locks[0] else {
+        return decryptor.unlock(carnage.identities_in(std.sys.Fs.read_text(key_file)?)?, mut out)?
+    }
+    let limit = carnage.DEFAULT_WORK_FACTOR.to_u64()
+    if work_factor > limit { fail carnage.Error.WorkFactor { asked: work_factor, limit } }
+    for left in [2u64, 1, 0] {
+        let typed = read_passphrase()?
+        defer std.mem.volatile_zero(mut typed)
+        let text = std.text.from_utf8_slice(typed) catch { _ => fail carnage.Error.BadKey }
+        decryptor.unlock([carnage.Identity.from_passphrase(text)?], mut out) catch {
+            carnage.Error.NoMatch => {
+                if left == 0 { fail carnage.Error.NoMatch }
+                std.sys.Stdio.eprintln("Wrong passphrase, try again")
+                continue
+            }
+            _ => ?
+        }
+        return
+    }
+}
+
+fn decrypt(source: std.os.Fd, target: std.os.Fd, key_file: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, carnage.Crypto } fails { std.sys.IoError, std.Malformed, carnage.Error } {
     let bytes = std.bytes.Bytes.new()
     let out = std.bytes.Bytes.new()
-    let decryptor = carnage.Decryptor.start(move identities)
+    let decryptor = carnage.Decryptor.start_without_keys()
     while std.sys.Fs.read_some_max(source, mut bytes, STEP)? > 0 {
         decryptor.push(bytes, mut out)?
+        if decryptor.locks() is .Some(locks) { unlock(mut decryptor, locks, key_file, mut out)? }
         std.sys.Fs.write_all(target, out)?
         bytes.clear()
         out.clear()
@@ -32,7 +71,7 @@ fn decrypt(source: std.os.Fd, target: std.os.Fd, move identities: Vec<carnage.Id
 }
 
 /// Writes to a new file beside the target first, so that the target never holds a part of a damaged file.
-fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Random, carnage.Crypto } fails { std.sys.IoError, std.Malformed, carnage.Error } {
+fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Tty, carnage.Crypto } fails { std.sys.IoError, std.Malformed, carnage.Error } {
     let part = "${args[3]}.part"
     let source = std.sys.Fs.open(args[2], .Read)?
     defer std.sys.Fs.close_quiet(move source)
@@ -40,7 +79,7 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Random, carnage.Crypto } fail
     errdefer { let _ = try std.sys.Fs.remove(part) }
     {
         defer std.sys.Fs.close(move target)?
-        if args[0] == "encrypt" { encrypt(source, target, carnage.Recipient.parse(args[1])?)? } else { decrypt(source, target, carnage.identities_in(std.sys.Fs.read_text(args[1])?)?)? }
+        if args[0] == "encrypt" { encrypt(source, target, carnage.Recipient.parse(args[1])?)? } else { decrypt(source, target, args[1])? }
     }
     std.sys.Fs.rename(part, args[3])?
 }
