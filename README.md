@@ -141,8 +141,8 @@ only decrypt them from the start.
 - **A file has at most 1,024 recipients,** as with age.
 - **A wrong passphrase looks like a wrong key.** Both give `NoMatch`.
 - **Secrets stay in memory for a while.** Keys and passphrases never appear in an error or when you print a value.
-  `finish`, `cancel` and `close` erase the key of the file, but copies from calculating and using it can remain, and the keys you
-  give the library are not erased.
+  `finish`, `cancel` and `close` erase the key of the file, but copies from calculating and using it can remain, and the
+  keys you give the library are not erased.
 - **A crash erases nothing,** and neither does Ctrl+C. If that matters, your program can catch Ctrl+C and, with a little C
   code, turn off core dumps, which can save the keys to the disk after a crash. An encrypted disk also protects what the
   system moves there.
