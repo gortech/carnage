@@ -1,4 +1,4 @@
-namespace carnage
+namespace encage
 
 /// How many bytes of a file are sealed together.
 priv const PIECE: u64 = 65_536

@@ -1,22 +1,22 @@
-/// AWS-LC for `carnage`. It pins the archives that Blood's own `crypto.awslc` pins, so a program with
+/// AWS-LC for `encage`. It pins the archives that Blood's own `crypto.awslc` pins, so a program with
 /// both links AWS-LC once. Blood does not sandbox C code.
 Package {
-    name: "carnage.awslc"
+    name: "encage.awslc"
     version: "0.1.0"
     caps: [.Random]
-    deps: [Dep { name: "carnage", caps: [.Random] }]
+    deps: [Dep { name: "encage", caps: [.Random] }]
     ffi: Ffi {
         symbols: [
-            "carnage_x25519",
-            "carnage_hmac_sha256",
-            "carnage_seal",
-            "carnage_unseal",
-            "carnage_scrypt",
-            "carnage_sha3_256",
-            "carnage_shake256",
-            "carnage_ml_kem_public",
-            "carnage_ml_kem_wrap",
-            "carnage_ml_kem_unwrap",
+            "encage_x25519",
+            "encage_hmac_sha256",
+            "encage_seal",
+            "encage_unseal",
+            "encage_scrypt",
+            "encage_sha3_256",
+            "encage_shake256",
+            "encage_ml_kem_public",
+            "encage_ml_kem_wrap",
+            "encage_ml_kem_unwrap",
         ]
         archives: [
             Archive {

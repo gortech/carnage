@@ -38,21 +38,21 @@ fn Vector.read(name: str) -> Vector needs { std.sys.Fs } fails { std.sys.IoError
     vector
 }
 
-fn Vector.identities(vector: Vector) -> Vec<carnage.Identity> fails { carnage.Error } {
-    let out: Vec<carnage.Identity> = []
-    for key in vector.keys { out.push(carnage.Identity.parse(key)?) }
-    for passphrase in vector.passphrases { out.push(carnage.Identity.from_passphrase(passphrase)?) }
+fn Vector.identities(vector: Vector) -> Vec<encage.Identity> fails { encage.Error } {
+    let out: Vec<encage.Identity> = []
+    for key in vector.keys { out.push(encage.Identity.parse(key)?) }
+    for passphrase in vector.passphrases { out.push(encage.Identity.from_passphrase(passphrase)?) }
     out
 }
 
 /// What happened to a file, in the words of the test files, and all bytes that came out before. The keys
 /// come first, or `later`, when the file has shown its locks.
-fn outcome(vector: Vector, step: u64, later: bool) -> (str, Vec<u8>) needs { carnage.Crypto } {
+fn outcome(vector: Vector, step: u64, later: bool) -> (str, Vec<u8>) needs { encage.Crypto } {
     let out = std.bytes.Bytes.new()
     let result = try {
-        let decryptor = if later { carnage.Decryptor.start_without_keys() } else { carnage.Decryptor.start(vector.identities()?) }
+        let decryptor = if later { encage.Decryptor.start_without_keys() } else { encage.Decryptor.start(vector.identities()?) }
         {
-            errdefer carnage.Decryptor.cancel(move decryptor)
+            errdefer encage.Decryptor.cancel(move decryptor)
             let at: u64 = 0
             while at < vector.file.len() {
                 let end = std.num.min(at + step, vector.file.len())
@@ -61,23 +61,23 @@ fn outcome(vector: Vector, step: u64, later: bool) -> (str, Vec<u8>) needs { car
                 at = end
             }
         }
-        carnage.Decryptor.finish(move decryptor, mut out)?
+        encage.Decryptor.finish(move decryptor, mut out)?
         "success"
     } catch {
-        carnage.Error.Armor => "armor failure",
+        encage.Error.Armor => "armor failure",
         // The files use this for a passphrase that needs too much work as well.
-        carnage.Error.Header | carnage.Error.WorkFactor { .. } => "header failure",
-        carnage.Error.NoMatch => "no match",
-        carnage.Error.HeaderChanged => "HMAC failure",
-        carnage.Error.Payload => "payload failure",
-        carnage.Error.Unsupported => "unsupported",
+        encage.Error.Header | encage.Error.WorkFactor { .. } => "header failure",
+        encage.Error.NoMatch => "no match",
+        encage.Error.HeaderChanged => "HMAC failure",
+        encage.Error.Payload => "payload failure",
+        encage.Error.Unsupported => "unsupported",
         e => "$e",
     }
     (result, out.into_vec())
 }
 
 /// What went wrong, or nothing.
-fn mistake(vector: Vector, step: u64, expect: str) -> Option<str> needs { carnage.Crypto } {
+fn mistake(vector: Vector, step: u64, expect: str) -> Option<str> needs { encage.Crypto } {
     for later in [false, true] {
         let when = if later { "with the keys later" } else { "with the keys first" }
         let (result, plain) = outcome(vector, step, later)
@@ -96,7 +96,7 @@ fn names() -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
 }
 
 test "every official file gives the expected result with AWS-LC" {
-    provide { std.sys.Host, carnage.awslc.Sys, carnage.awslc.Live } {
+    provide { std.sys.Host, encage.awslc.Sys, encage.awslc.Live } {
         let all = names()?
         assert all.len() == 147
         let mistakes: Vec<str> = []
@@ -113,7 +113,7 @@ test "every official file gives the expected result with AWS-LC" {
 }
 
 test "every official file gives the expected result with Blood's own cryptography, or needs ML-KEM" {
-    provide { std.sys.Host, carnage.Unaudited } {
+    provide { std.sys.Host, encage.Unaudited } {
         let mistakes: Vec<str> = []
         let without: Vec<str> = []
         for name in names()? {

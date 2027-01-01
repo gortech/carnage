@@ -1,0 +1,66 @@
+namespace encage.awslc
+
+/// The functions of `shim.c`. Install it together with [[Live]], which is the only way to call them.
+pub shareable extern service Sys {
+    priv fn x25519(secret: [u8], public: [u8], mut out: [u8]) -> i32 = "encage_x25519"
+    priv fn hmac_sha256(key: [u8], data: [u8], mut out: [u8]) -> i32 = "encage_hmac_sha256"
+    priv fn seal(key: [u8], nonce: [u8], plain: [u8], mut out: [u8]) -> i32 = "encage_seal"
+    priv fn unseal(key: [u8], nonce: [u8], sealed: [u8], mut out: [u8]) -> i32 = "encage_unseal"
+    priv fn scrypt(password: [u8], salt: [u8], log_n: u32, memory: u64, mut out: [u8]) -> i32 = "encage_scrypt"
+    priv fn sha3_256(data: [u8], mut out: [u8]) -> i32 = "encage_sha3_256"
+    priv fn shake256(data: [u8], mut out: [u8]) -> i32 = "encage_shake256"
+    priv fn ml_kem_public(seed: [u8], mut out: [u8]) -> i32 = "encage_ml_kem_public"
+    priv fn ml_kem_wrap(public: [u8], random: [u8], mut cipher: [u8], mut shared: [u8]) -> i32 = "encage_ml_kem_wrap"
+    priv fn ml_kem_unwrap(seed: [u8], cipher: [u8], mut shared: [u8]) -> i32 = "encage_ml_kem_unwrap"
+}
+
+priv fn check(answer: i32) fails { encage.Crypto.Error } {
+    if answer != 1 { fail encage.Crypto.Error.Failed }
+}
+
+/// The cryptography of AWS-LC. AWS-LC is maintained by Amazon. This binding is unaudited.
+pub layer Live: encage.Crypto needs { Sys } {
+    fn x25519(secret: [u8; 32], public: [u8; 32]) -> [u8; 32] fails { encage.Crypto.Error } {
+        let out: [u8; 32] = [0u8; 32]
+        if Sys.x25519(secret, public, mut out) != 1 { fail encage.Crypto.Error.LowOrder }
+        out
+    }
+    fn hmac_sha256(key: [u8], data: [u8]) -> [u8; 32] fails { encage.Crypto.Error } {
+        let out: [u8; 32] = [0u8; 32]
+        check(Sys.hmac_sha256(key, data, mut out))?
+        out
+    }
+    fn seal(key: [u8; 32], nonce: [u8; 12], plain: [u8], mut out: [u8]) fails { encage.Crypto.Error } {
+        check(Sys.seal(key, nonce, plain, mut out))?
+    }
+    fn unseal(key: [u8; 32], nonce: [u8; 12], sealed: [u8], mut out: [u8]) fails { encage.Crypto.Error } {
+        if Sys.unseal(key, nonce, sealed, mut out) != 1 { fail encage.Crypto.Error.BadTag }
+    }
+    fn scrypt(password: [u8], salt: [u8], log_n: u8) -> [u8; 32] fails { encage.Crypto.Error } {
+        let out: [u8; 32] = [0u8; 32]
+        check(Sys.scrypt(password, salt, log_n.to_u32(), encage.scrypt_memory(log_n), mut out))?
+        out
+    }
+    fn sha3_256(data: [u8]) -> [u8; 32] fails { encage.Crypto.Error } {
+        let out: [u8; 32] = [0u8; 32]
+        check(Sys.sha3_256(data, mut out))?
+        out
+    }
+    fn shake256(data: [u8], mut out: [u8]) fails { encage.Crypto.Error } { check(Sys.shake256(data, mut out))? }
+    fn ml_kem_public(seed: [u8]) -> Vec<u8> fails { encage.Crypto.Error } {
+        let out: Vec<u8> = Vec.filled(encage.ML_KEM_PUBLIC_LEN, 0)
+        check(Sys.ml_kem_public(seed, mut out.view_of_mut()))?
+        out
+    }
+    fn ml_kem_wrap(public: [u8], random: [u8; 32]) -> (Vec<u8>, [u8; 32]) fails { encage.Crypto.Error } {
+        let cipher: Vec<u8> = Vec.filled(encage.ML_KEM_CIPHER_LEN, 0)
+        let shared: [u8; 32] = [0u8; 32]
+        check(Sys.ml_kem_wrap(public, random, mut cipher.view_of_mut(), mut shared))?
+        (cipher, shared)
+    }
+    fn ml_kem_unwrap(seed: [u8], cipher: [u8]) -> [u8; 32] fails { encage.Crypto.Error } {
+        let shared: [u8; 32] = [0u8; 32]
+        check(Sys.ml_kem_unwrap(seed, cipher, mut shared))?
+        shared
+    }
+}

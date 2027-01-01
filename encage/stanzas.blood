@@ -1,4 +1,4 @@
-namespace carnage
+namespace encage
 
 priv const FILE_KEY_LEN: u64 = 16
 priv const SALT_LEN: u64 = 16

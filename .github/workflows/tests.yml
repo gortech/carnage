@@ -28,5 +28,5 @@ jobs:
       - run: blood check
       - run: blood lint
       - run: blood test
-      - run: blood test carnage/awslc --asan
+      - run: blood test encage/awslc --asan
       - run: acceptance/outside.sh

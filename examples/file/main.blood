@@ -3,12 +3,12 @@ namespace file
 const STEP: u64 = 65_536
 const LONGEST_PASSPHRASE: u64 = 1_024
 
-fn encrypt(source: std.os.Fd, target: std.os.Fd, recipient: carnage.Recipient) needs { std.sys.Fs, std.sys.Random, carnage.Crypto } fails { std.sys.IoError, carnage.Error } {
+fn encrypt(source: std.os.Fd, target: std.os.Fd, recipient: encage.Recipient) needs { std.sys.Fs, std.sys.Random, encage.Crypto } fails { std.sys.IoError, encage.Error } {
     let bytes = std.bytes.Bytes.new()
     let out = std.bytes.Bytes.new()
-    let encryptor = carnage.Encryptor.start([recipient.clone()], .Binary, mut out)?
+    let encryptor = encage.Encryptor.start([recipient.clone()], .Binary, mut out)?
     {
-        errdefer carnage.Encryptor.cancel(move encryptor)
+        errdefer encage.Encryptor.cancel(move encryptor)
         while std.sys.Fs.read_some_max(source, mut bytes, STEP)? > 0 {
             encryptor.push(bytes, mut out)?
             std.sys.Fs.write_all(target, out)?
@@ -16,7 +16,7 @@ fn encrypt(source: std.os.Fd, target: std.os.Fd, recipient: carnage.Recipient) n
             out.clear()
         }
     }
-    carnage.Encryptor.finish(move encryptor, mut out)?
+    encage.Encryptor.finish(move encryptor, mut out)?
     std.sys.Fs.write_all(target, out)?
 }
 
@@ -37,19 +37,19 @@ fn read_passphrase() -> std.bytes.Bytes needs { std.sys.Stdio, std.sys.Tty } fai
 }
 
 /// Opens a file that has shown its locks: with a passphrase if it needs one, and otherwise with the key file.
-fn unlock(mut decryptor: carnage.Decryptor, locks: Vec<carnage.Lock>, key_file: str, mut out: std.bytes.Bytes) needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, carnage.Crypto } fails { std.sys.IoError, std.Malformed, carnage.Error } {
+fn unlock(mut decryptor: encage.Decryptor, locks: Vec<encage.Lock>, key_file: str, mut out: std.bytes.Bytes) needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, encage.Crypto } fails { std.sys.IoError, std.Malformed, encage.Error } {
     let .Passphrase { work_factor } = locks[0] else {
-        return decryptor.unlock(carnage.identities_in(std.sys.Fs.read_text(key_file)?)?, mut out)?
+        return decryptor.unlock(encage.identities_in(std.sys.Fs.read_text(key_file)?)?, mut out)?
     }
-    let limit = carnage.DEFAULT_WORK_FACTOR.to_u64()
-    if work_factor > limit { fail carnage.Error.WorkFactor { asked: work_factor, limit } }
+    let limit = encage.DEFAULT_WORK_FACTOR.to_u64()
+    if work_factor > limit { fail encage.Error.WorkFactor { asked: work_factor, limit } }
     for left in [2u64, 1, 0] {
         let typed = read_passphrase()?
         defer std.mem.volatile_zero(mut typed)
-        let text = std.text.from_utf8_slice(typed) catch { _ => fail carnage.Error.BadKey }
-        decryptor.unlock([carnage.Identity.from_passphrase(text)?], mut out) catch {
-            carnage.Error.NoMatch => {
-                if left == 0 { fail carnage.Error.NoMatch }
+        let text = std.text.from_utf8_slice(typed) catch { _ => fail encage.Error.BadKey }
+        decryptor.unlock([encage.Identity.from_passphrase(text)?], mut out) catch {
+            encage.Error.NoMatch => {
+                if left == 0 { fail encage.Error.NoMatch }
                 std.sys.Stdio.eprintln("Wrong passphrase, try again")
                 continue
             }
@@ -59,12 +59,12 @@ fn unlock(mut decryptor: carnage.Decryptor, locks: Vec<carnage.Lock>, key_file: 
     }
 }
 
-fn decrypt(source: std.os.Fd, target: std.os.Fd, key_file: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, carnage.Crypto } fails { std.sys.IoError, std.Malformed, carnage.Error } {
+fn decrypt(source: std.os.Fd, target: std.os.Fd, key_file: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, encage.Crypto } fails { std.sys.IoError, std.Malformed, encage.Error } {
     let bytes = std.bytes.Bytes.new()
     let out = std.bytes.Bytes.new()
-    let decryptor = carnage.Decryptor.start_without_keys()
+    let decryptor = encage.Decryptor.start_without_keys()
     {
-        errdefer carnage.Decryptor.cancel(move decryptor)
+        errdefer encage.Decryptor.cancel(move decryptor)
         while std.sys.Fs.read_some_max(source, mut bytes, STEP)? > 0 {
             decryptor.push(bytes, mut out)?
             if decryptor.locks() is .Some(locks) { unlock(mut decryptor, locks, key_file, mut out)? }
@@ -74,12 +74,12 @@ fn decrypt(source: std.os.Fd, target: std.os.Fd, key_file: str) needs { std.sys.
         }
     }
     // Only now is it certain that the file is complete.
-    carnage.Decryptor.finish(move decryptor, mut out)?
+    encage.Decryptor.finish(move decryptor, mut out)?
     std.sys.Fs.write_all(target, out)?
 }
 
 /// Writes to a new file beside the target first, so that the target never holds a part of a damaged file.
-fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Tty, carnage.Crypto } fails { std.sys.IoError, std.Malformed, carnage.Error } {
+fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Tty, encage.Crypto } fails { std.sys.IoError, std.Malformed, encage.Error } {
     let part = "${args[3]}.part"
     let source = std.sys.Fs.open(args[2], .Read)?
     defer std.sys.Fs.close_quiet(move source)
@@ -87,13 +87,13 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sy
     errdefer { let _ = try std.sys.Fs.remove(part) }
     {
         defer std.sys.Fs.close(move target)?
-        if args[0] == "encrypt" { encrypt(source, target, carnage.Recipient.parse(args[1])?)? } else { decrypt(source, target, args[1])? }
+        if args[0] == "encrypt" { encrypt(source, target, encage.Recipient.parse(args[1])?)? } else { decrypt(source, target, args[1])? }
     }
     std.sys.Fs.rename(part, args[3])?
 }
 
 fn main() -> u8 {
-    provide { std.sys.Host, carnage.awslc.Sys, carnage.awslc.Live } {
+    provide { std.sys.Host, encage.awslc.Sys, encage.awslc.Live } {
         let args = std.os.args()
         if args.len() != 4 || !(args[0] == "encrypt" || args[0] == "decrypt") {
             std.sys.Stdio.eprintln("encrypt PUBLIC-KEY FROM TO, or decrypt KEY-FILE FROM TO")

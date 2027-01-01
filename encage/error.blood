@@ -1,4 +1,4 @@
-namespace carnage
+namespace encage
 
 /// Why something failed. It never contains a key, a passphrase or a part of the file.
 @derive(Copy, Eq, Show)

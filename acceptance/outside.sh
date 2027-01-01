@@ -14,7 +14,7 @@ export BLOOD_TOOLCHAIN BLOOD_PKG_ALLOW_LOCAL=1
 
 # The first block of code in the README is package.blood, and the second is main.blood.
 block() { awk -v n="$1" '/^```rust$/ { i++; next } /^```$/ { if (i == n) exit; next } i == n' "$repo/README.md"; }
-here() { sed "s|url: \"https://github.com/gortech/carnage\", branch: \"main\"|url: \"file://$repo\", rev: \"$rev\"|"; }
+here() { sed "s|url: \"https://github.com/gortech/encage\", branch: \"main\"|url: \"file://$repo\", rev: \"$rev\"|"; }
 
 mkdir "$work/hello" "$work/pure"
 block 1 | here >"$work/hello/package.blood"
@@ -27,8 +27,8 @@ test "$(./hello)" = "Hello from Blood"
 nm hello | grep -q anomaly_awslc_
 
 # The same without AWS-LC, and so with an older kind of key.
-block 1 | here | grep -v 'carnage.awslc' >"$work/pure/package.blood"
-block 2 | sed 's/carnage.awslc.Sys, carnage.awslc.Live/carnage.Unaudited/; s/new_post_quantum/new_x25519/' >"$work/pure/main.blood"
+block 1 | here | grep -v 'encage.awslc' >"$work/pure/package.blood"
+block 2 | sed 's/encage.awslc.Sys, encage.awslc.Live/encage.Unaudited/; s/new_post_quantum/new_x25519/' >"$work/pure/main.blood"
 cd "$work/pure"
 blood pkg lock
 blood build --symbols -o pure
@@ -84,13 +84,13 @@ grep -q Invalid said
 cat >"$work/pure/main.blood" <<'BLOOD'
 namespace hello
 
-fn main() fails { carnage.Error } {
-    provide { std.sys.Host, carnage.Unaudited } {
+fn main() fails { encage.Error } {
+    provide { std.sys.Host, encage.Unaudited } {
         let out = std.bytes.Bytes.new()
-        let first = carnage.Encryptor.start([carnage.Identity.new_x25519()?.recipient()?], .Binary, mut out)?
+        let first = encage.Encryptor.start([encage.Identity.new_x25519()?.recipient()?], .Binary, mut out)?
         let second = first.clone()
-        carnage.Encryptor.cancel(move first)
-        carnage.Encryptor.cancel(move second)
+        encage.Encryptor.cancel(move first)
+        encage.Encryptor.cancel(move second)
     }
 }
 BLOOD
@@ -102,42 +102,42 @@ grep -q not_copyable said
 cat >ends <<'BLOOD'
 namespace hello
 
-fn look(file: [u8]) needs { carnage.Crypto } {
-    let d = carnage.Decryptor.start_without_keys()
+fn look(file: [u8]) needs { encage.Crypto } {
+    let d = encage.Decryptor.start_without_keys()
     let _ = try d.push(file, mut std.bytes.Bytes.new())
-    carnage.Decryptor.cancel(move d) // 1
+    encage.Decryptor.cancel(move d) // 1
 }
 
-fn open(file: [u8], key: carnage.Identity) -> Vec<u8> needs { carnage.Crypto } fails { carnage.Error } {
+fn open(file: [u8], key: encage.Identity) -> Vec<u8> needs { encage.Crypto } fails { encage.Error } {
     let out = std.bytes.Bytes.new()
-    let d = carnage.Decryptor.start([key.clone()])
+    let d = encage.Decryptor.start([key.clone()])
     {
-        errdefer carnage.Decryptor.cancel(move d) // 2
+        errdefer encage.Decryptor.cancel(move d) // 2
         for byte in file { d.push([byte], mut out)? }
     }
-    carnage.Decryptor.finish(move d, mut out)?
+    encage.Decryptor.finish(move d, mut out)?
     out.into_vec()
 }
 
-fn begin(key: carnage.Identity) needs { std.sys.Random, carnage.Crypto } fails { carnage.Error } {
-    let e = carnage.Encryptor.start([key.recipient()?], .Binary, mut std.bytes.Bytes.new())?
-    carnage.Encryptor.cancel(move e) // 3
+fn begin(key: encage.Identity) needs { std.sys.Random, encage.Crypto } fails { encage.Error } {
+    let e = encage.Encryptor.start([key.recipient()?], .Binary, mut std.bytes.Bytes.new())?
+    encage.Encryptor.cancel(move e) // 3
 }
 
-fn close(key: carnage.Identity) -> Vec<u8> needs { std.sys.Random, carnage.Crypto } fails { carnage.Error } {
+fn close(key: encage.Identity) -> Vec<u8> needs { std.sys.Random, encage.Crypto } fails { encage.Error } {
     let out = std.bytes.Bytes.new()
-    let e = carnage.Encryptor.start([key.recipient()?], .Binary, mut out)?
+    let e = encage.Encryptor.start([key.recipient()?], .Binary, mut out)?
     {
-        errdefer carnage.Encryptor.cancel(move e) // 4
+        errdefer encage.Encryptor.cancel(move e) // 4
         for byte in b"hello" { e.push([byte], mut out)? }
     }
-    carnage.Encryptor.finish(move e, mut out)?
+    encage.Encryptor.finish(move e, mut out)?
     out.into_vec()
 }
 
-fn main() fails { carnage.Error } {
-    provide { std.sys.Host, carnage.Unaudited } {
-        let key = carnage.Identity.new_x25519()?
+fn main() fails { encage.Error } {
+    provide { std.sys.Host, encage.Unaudited } {
+        let key = encage.Identity.new_x25519()?
         begin(key)?
         let file = close(key)?
         look(file)

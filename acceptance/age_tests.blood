@@ -25,13 +25,13 @@ struct Lock {
     recipient: str
 }
 
-fn Lock.identities(lock: Lock) -> Vec<carnage.Identity> fails { carnage.Error } {
-    if lock.identity == "" { [carnage.Identity.from_passphrase(PASSPHRASE)?] } else { carnage.identities_in(lock.identity)? }
+fn Lock.identities(lock: Lock) -> Vec<encage.Identity> fails { encage.Error } {
+    if lock.identity == "" { [encage.Identity.from_passphrase(PASSPHRASE)?] } else { encage.identities_in(lock.identity)? }
 }
 
-fn Lock.recipient_here(lock: Lock) -> carnage.Recipient fails { carnage.Error } {
+fn Lock.recipient_here(lock: Lock) -> encage.Recipient fails { encage.Error } {
     // Less work than usual, because these tests encrypt often.
-    if lock.identity == "" { carnage.Recipient.from_passphrase(PASSPHRASE)?.with_work(12)? } else { carnage.Recipient.parse(lock.recipient)? }
+    if lock.identity == "" { encage.Recipient.from_passphrase(PASSPHRASE)?.with_work(12)? } else { encage.Recipient.parse(lock.recipient)? }
 }
 
 fn contents() -> Vec<Vec<u8>> {
@@ -40,21 +40,21 @@ fn contents() -> Vec<Vec<u8>> {
     [[], std.bytes.of_str("hello\n"), long.view_of()[..65_536].to_vec(), long]
 }
 
-fn exchange(folder: str, lock: Lock) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Random, carnage.Crypto, std.test.Asserts } fails { carnage.Error, std.sys.IoError, std.sys.Nonzero } {
+fn exchange(folder: str, lock: Lock) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Random, encage.Crypto, std.test.Asserts } fails { encage.Error, std.sys.IoError, std.sys.Nonzero } {
     let key = "$folder/${lock.name}.key"
     std.sys.Fs.write(key, std.bytes.of_str(lock.identity))?
     let (open, close): (Vec<str>, Vec<str>) = if lock.identity == "" { (["-d", "-j", "batchpass"], ["-e", "-j", "batchpass"]) } else { (["-d", "-i", key.clone()], ["-e", "-r", lock.recipient.clone()]) }
     for content in move contents() {
         std.sys.Fs.write("$folder/plain", content)?
         let plain = std.sys.Fs.read("$folder/plain")?
-        for form in [carnage.Form.Binary, carnage.Form.Text] {
-            std.sys.Fs.write("$folder/ours.age", carnage.encrypt(plain, [lock.recipient_here()?], form)?)?
+        for form in [encage.Form.Binary, encage.Form.Text] {
+            std.sys.Fs.write("$folder/ours.age", encage.encrypt(plain, [lock.recipient_here()?], form)?)?
             let _ = run("age", with(open, ["-o", "$folder/opened", "$folder/ours.age"]))?
             assert std.sys.Fs.read("$folder/opened")? == plain
 
             let options: Vec<str> = if form is .Text { ["-a", "-o"] } else { ["-o"] }
             let _ = run("age", with(with(close, options), ["$folder/theirs.age", "$folder/plain"]))?
-            assert carnage.decrypt(std.sys.Fs.read("$folder/theirs.age")?, lock.identities()?)? == plain
+            assert encage.decrypt(std.sys.Fs.read("$folder/theirs.age")?, lock.identities()?)? == plain
         }
     }
 }
@@ -69,8 +69,8 @@ fn new_lock(name: str, args: Vec<str>) -> Lock needs { std.sys.Process, std.sys.
 @tag("age")
 @timeout(ms: 120_000)
 test "age opens our files, and we open its files" {
-    provide { std.sys.Host, carnage.awslc.Sys, carnage.awslc.Live } {
-        let temp = std.test.TempDir.with_prefix("carnage")?
+    provide { std.sys.Host, encage.awslc.Sys, encage.awslc.Live } {
+        let temp = std.test.TempDir.with_prefix("encage")?
         defer std.test.TempDir.close_quiet(move temp)
         exchange(temp.path(), new_lock("x25519", ["-pq=false"])?)?
         exchange(temp.path(), new_lock("post-quantum", [])?)?
@@ -81,8 +81,8 @@ test "age opens our files, and we open its files" {
 @tag("age")
 @timeout(ms: 120_000)
 test "age and Blood's own cryptography open each other's files" {
-    provide { std.sys.Host, carnage.Unaudited } {
-        let temp = std.test.TempDir.with_prefix("carnage")?
+    provide { std.sys.Host, encage.Unaudited } {
+        let temp = std.test.TempDir.with_prefix("encage")?
         defer std.test.TempDir.close_quiet(move temp)
         exchange(temp.path(), new_lock("x25519", ["-pq=false"])?)?
         exchange(temp.path(), Lock { name: "passphrase", identity: "", recipient: "" })?
@@ -91,19 +91,19 @@ test "age and Blood's own cryptography open each other's files" {
 
 @tag("age")
 test "age takes our keys, and each recipient of a file can open it" {
-    provide { std.sys.Host, carnage.awslc.Sys, carnage.awslc.Live } {
-        let temp = std.test.TempDir.with_prefix("carnage")?
+    provide { std.sys.Host, encage.awslc.Sys, encage.awslc.Live } {
+        let temp = std.test.TempDir.with_prefix("encage")?
         defer std.test.TempDir.close_quiet(move temp)
         for post_quantum in [false, true] {
-            let keys: Vec<carnage.Identity> = []
-            let recipients: Vec<carnage.Recipient> = []
+            let keys: Vec<encage.Identity> = []
+            let recipients: Vec<encage.Recipient> = []
             for _ in 0..2 {
-                let key = if post_quantum { carnage.Identity.new_post_quantum()? } else { carnage.Identity.new_x25519()? }
+                let key = if post_quantum { encage.Identity.new_post_quantum()? } else { encage.Identity.new_x25519()? }
                 recipients.push(key.recipient()?)
                 keys.push(key)
             }
             let file = temp.join("file.age")?
-            std.sys.Fs.write(file, carnage.encrypt(b"for two", recipients)?)?
+            std.sys.Fs.write(file, encage.encrypt(b"for two", recipients)?)?
             for i in 0u64..2 {
                 let key = temp.join("key")?
                 std.sys.Fs.write(key, std.bytes.of_str(keys[i].reveal()?))?
@@ -116,15 +116,15 @@ test "age takes our keys, and each recipient of a file can open it" {
 
 @tag("age")
 test "age opens a file with the most recipients, whose keys are the longest" {
-    provide { std.sys.Host, carnage.awslc.Sys, carnage.awslc.Live } {
-        let temp = std.test.TempDir.with_prefix("carnage")?
+    provide { std.sys.Host, encage.awslc.Sys, encage.awslc.Live } {
+        let temp = std.test.TempDir.with_prefix("encage")?
         defer std.test.TempDir.close_quiet(move temp)
-        let own = carnage.Identity.new_post_quantum()?
+        let own = encage.Identity.new_post_quantum()?
         let (key, file) = (temp.join("key")?, temp.join("file.age")?)
         std.sys.Fs.write(key, std.bytes.of_str(own.reveal()?))?
-        let bytes = carnage.encrypt(b"for many", Vec.filled(carnage.MAX_RECIPIENTS, own.recipient()?))?
+        let bytes = encage.encrypt(b"for many", Vec.filled(encage.MAX_RECIPIENTS, own.recipient()?))?
         std.sys.Fs.write(file, bytes)?
         assert run("age", ["-d", "-i", key, file])? == "for many"
-        assert carnage.decrypt(bytes, [own])? == b"for many"
+        assert encage.decrypt(bytes, [own])? == b"for many"
     }
 }
