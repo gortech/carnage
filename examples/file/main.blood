@@ -78,6 +78,43 @@ fn decrypt(source: std.os.Fd, target: std.os.Fd, key_file: str) needs { std.sys.
     std.sys.Fs.write_all(target, out)?
 }
 
+/// Reads the start and the last piece of the file, and nothing between them.
+fn open_reader(source: std.os.Fd, key_file: str) -> encage.Reader needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, encage.Crypto } fails { std.sys.IoError, std.Malformed, encage.Error } {
+    let size = std.sys.Fs.size(source)?
+    let bytes = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.new()
+    let last: Option<Vec<u8>> = .None
+    let decryptor = encage.Decryptor.start_without_keys()
+    {
+        errdefer encage.Decryptor.cancel(move decryptor)
+        while last is .None && std.sys.Fs.read_some_max(source, mut bytes, STEP)? > 0 {
+            decryptor.push(bytes, mut out)?
+            if decryptor.locks() is .Some(locks) { unlock(mut decryptor, locks, key_file, mut out)? }
+            if decryptor.last_piece(size)? is .Some(span) { last = .Some(std.sys.Fs.read_exact_at(source, span.at, span.len)?) }
+            bytes.clear()
+        }
+    }
+    let .Some(sealed) = last else {
+        // The file ends before its contents start, and this says why.
+        encage.Decryptor.finish(move decryptor, mut out)?
+        fail encage.Error.Header
+    }
+    encage.Decryptor.reader(move decryptor, size, sealed)?
+}
+
+/// Prints `len` bytes of the contents from `start` on, without reading what comes before them.
+fn print_part(path: str, key_file: str, start: u64, len: u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, encage.Crypto } fails { std.sys.IoError, std.Malformed, encage.Error } {
+    let source = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move source)
+    let reader = open_reader(source, key_file)?
+    defer encage.Reader.close(move reader)
+    let span = reader.span(start, len)
+    let sealed = std.sys.Fs.read_exact_at(source, span.at, span.len)?
+    let out = std.bytes.Bytes.new()
+    reader.open(start, len, sealed, mut out)?
+    std.sys.Stdio.write_out(out)?
+}
+
 /// Writes to a new file beside the target first, so that the target never holds a part of a damaged file.
 fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Tty, encage.Crypto } fails { std.sys.IoError, std.Malformed, encage.Error } {
     let part = "${args[3]}.part"
@@ -92,15 +129,22 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sy
     std.sys.Fs.rename(part, args[3])?
 }
 
+/// The start and the length in `part KEY-FILE FROM START LENGTH`, or None for anything else.
+fn part_asked(args: Vec<str>) -> Option<(u64, u64)> {
+    if args.len() != 5 || args[0] != "part" { return .None }
+    try { (std.text.parse_u64(args[3])?, std.text.parse_u64(args[4])?) }.ok()
+}
+
 fn main() -> u8 {
     provide { std.sys.Host, encage.awslc.Sys, encage.awslc.Live } {
         let args = std.os.args()
-        if args.len() != 4 || !(args[0] == "encrypt" || args[0] == "decrypt") {
-            std.sys.Stdio.eprintln("encrypt PUBLIC-KEY FROM TO, or decrypt KEY-FILE FROM TO")
+        let part = part_asked(args)
+        if part is .None && (args.len() != 4 || !(args[0] == "encrypt" || args[0] == "decrypt")) {
+            std.sys.Stdio.eprintln("encrypt PUBLIC-KEY FROM TO, decrypt KEY-FILE FROM TO, or part KEY-FILE FROM START LENGTH")
             return 2
         }
         try {
-            run(args)?
+            if part is .Some((start, len)) { print_part(args[2], args[1], start, len)? } else { run(args)? }
             0
         } catch {
             std.sys.IoError { path, kind } => {

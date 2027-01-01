@@ -80,6 +80,33 @@ grep -q WorkFactor said
 printf '%01025d\n' 1 | refused locked10.age
 grep -q Invalid said
 
+# Parts of a file from age, without what comes before them. The second part lies in two pieces.
+same_part() { ./file part "$1" "$2" "$3" "$4" >part; tail -c "+$(($3 + 1))" plain | head -c "$4" | cmp - part; }
+for asked in "0 100" "65500 100" "299900 100" "299900 1000"; do same_part key.txt theirs.age ${asked% *} ${asked#* }; done
+for start in 300000 18446744073709551615; do
+    ./file part key.txt theirs.age "$start" 10 >part
+    test ! -s part
+done
+printf 'wrong\nright' | ./file part no-such-file locked10.age 65500 100 >part 2>/dev/null
+tail -c +65501 plain | head -c 100 | cmp - part
+no_part() { if ./file part key.txt "$1" "$2" 100 >part 2>said; then echo "a part of $1 was printed" >&2; exit 1; fi; test ! -s part; }
+no_part cut.age 0
+grep -q Payload said
+# Damage only matters to whoever reads that part. Here it is in the second piece.
+cp theirs.age damaged.age
+head -c 8 /dev/zero | dd of=damaged.age bs=1 seek=70000 conv=notrunc 2>/dev/null
+same_part key.txt damaged.age 0 100
+no_part damaged.age 66000
+grep -q Payload said
+age -a -r "$public" -o text.age plain
+no_part text.age 0
+grep -q TextForm said
+printf 'age-encryption.org/v1\n' >short.age
+no_part short.age 0
+grep -q Header said
+if ./file part key.txt theirs.age 1 x 2>said; then echo "a length that is no number was accepted" >&2; exit 1; fi
+grep -q 'part KEY-FILE' said
+
 # An encryptor that could be cloned would use the same nonces twice.
 cat >"$work/pure/main.blood" <<'BLOOD'
 namespace hello
@@ -135,6 +162,21 @@ fn close(key: encage.Identity) -> Vec<u8> needs { std.sys.Random, encage.Crypto 
     out.into_vec()
 }
 
+fn size(file: [u8], key: encage.Identity) -> u64 needs { encage.Crypto } fails { encage.Error } {
+    let d = encage.Decryptor.start([key.clone()])
+    let last: Option<encage.Span> = .None
+    {
+        errdefer encage.Decryptor.cancel(move d)
+        d.push(file, mut std.bytes.Bytes.new())?
+        last = d.last_piece(file.len())?
+    }
+    let span = last ?? encage.Span { at: 0, len: 0 }
+    let reader = encage.Decryptor.reader(move d, file.len(), file[span.at..span.at + span.len])?
+    let size = reader.len()
+    encage.Reader.close(move reader) // 5
+    size
+}
+
 fn main() fails { encage.Error } {
     provide { std.sys.Host, encage.Unaudited } {
         let key = encage.Identity.new_x25519()?
@@ -142,12 +184,13 @@ fn main() fails { encage.Error } {
         let file = close(key)?
         look(file)
         let _ = open(file, key)?
+        let _ = size(file, key)?
     }
 }
 BLOOD
 cp ends main.blood
 blood check
-for line in 1 2 3 4; do
+for line in 1 2 3 4 5; do
     grep -v "// $line\$" ends >main.blood
     if blood check >said 2>&1; then echo "a program compiles without line $line" >&2; exit 1; fi
     grep -q linear_not_consumed said
