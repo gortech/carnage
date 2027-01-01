@@ -44,7 +44,13 @@ fn header_cases(parts: Parts) -> Vec<Case> fails { std.crypto.HkdfError } {
     let broken = "-> X25519 a\n\n"
     // Of the right length, so that only the missing argument is wrong.
     let body = std.enc.base64_str(b"thirty-two bytes, wrong ones: 32", .StandardNoPad)
+    // The checksum does not cover what comes after it, so anyone could add a word there.
+    let extra = parts.with(own)?
+    extra.truncate(extra.len() - parts.contents.len() - 1)
+    extra.push_bytes(" x\n")
+    extra.push_bytes(parts.contents)
     let cases: Vec<Case> = [
+        Case { name: "a word after the checksum", file: extra, opens: false }
         Case { name: "a broken entry after the one that opens the file", file: parts.with("$own$broken")?, opens: true }
         Case { name: "a broken entry before the one that opens the file", file: parts.with("$broken$own")?, opens: false }
         Case { name: "an X25519 entry without an argument", file: parts.with("-> X25519\n$body\n$own")?, opens: false }
