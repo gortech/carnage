@@ -125,12 +125,13 @@ the encrypted file it needs, your program fetches them, for example from a stora
 1. Push the start of the file into a `Decryptor`, in steps of at most 64 KiB, until `last_piece` says where the last piece
    of the file is.
 2. Fetch the last piece and give it to `Decryptor.reader`. It proves how long the contents are, and you get a `Reader`.
-3. For each part, `span` says what to fetch, and `open` decrypts it. Even a small part needs one or two pieces of 64 KiB.
+3. For each part, `span` says what to fetch, and `open` decrypts it. A file consists of pieces of 64 KiB, and even a small
+   part needs one or two whole ones.
 4. Call `close` at the end. Without it, your program does not compile.
 
-Every byte you get is genuine and from the right place. But **damage in a part that you never read stays unnoticed.** A
-part is in memory as a whole, so read a large one in several steps. Files in text form fail with `TextForm`, and you can
-only decrypt them from the start.
+Every byte you get is genuine and from the right place. But only the last piece and the pieces you read are checked, so
+**damage anywhere else stays unnoticed.** A part is in memory as a whole, so read a large one in several steps. Files in
+text form fail with `TextForm`, and you can only decrypt them from the start.
 
 ## What you should know
 

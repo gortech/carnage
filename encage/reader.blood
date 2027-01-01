@@ -14,7 +14,8 @@ pub struct Span {
 /// something, and hand over those bytes with [[Decryptor.reader]].
 ///
 /// Every byte that comes out is genuine and from the place that was asked for, and the length of the contents
-/// is certain. But damage in a part that nobody reads stays unnoticed.
+/// is certain. But only the last piece and the pieces of each asked part are checked, so damage elsewhere stays
+/// unnoticed.
 ///
 /// End it with [[Reader.close]]. Blood refuses a program that forgets it.
 pub linear struct Reader {
@@ -77,8 +78,8 @@ pub fn Decryptor.reader(move d: Decryptor, size: u64, last: [u8]) -> Reader need
 /// The length of the contents.
 pub fn Reader.len(r: Reader) -> u64 { r.total }
 
-/// Which bytes of the file hold `len` bytes of its contents from `at` on. They are whole pieces, each of 64 KiB
-/// and 16 bytes more, so even a small part needs one or two of them.
+/// Which bytes of the file hold `len` bytes of its contents from `at` on. They are whole pieces, so even a small
+/// part needs one or two of them. A piece has 64 KiB and 16 bytes more, and only the last one can be shorter.
 ///
 /// A part that reaches past the end is cut off there. If nothing is left of it, the span has length 0.
 pub fn Reader.span(r: Reader, at: u64, len: u64) -> Span {
@@ -105,7 +106,7 @@ pub fn Reader.open(r: Reader, at: u64, len: u64, sealed: [u8], mut out: std.byte
     let number = at / PIECE
     let next: u64 = 0
     while next < sealed.len() {
-        let stop = std.num.min(next + SEALED_PIECE, sealed.len())
+        let stop = next + std.num.min(SEALED_PIECE, sealed.len() - next)
         plain.clear()
         if !unseal(r.key, number, number == last_number(r.total), sealed[next..stop], mut plain)? { fail Error.Payload }
         let start = number * PIECE

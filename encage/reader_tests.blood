@@ -177,7 +177,9 @@ test "a size that no file can have is refused, and the file still decrypts from 
             }
             assert d.last_piece(start + 16)? == .Some(Span { at: start, len: 16 })
             assert d.last_piece(start + SEALED_PIECE + 17)? == .Some(Span { at: start + SEALED_PIECE, len: 17 })
-            // The largest size may be refused, but it must not stop the program.
+            // Close to the largest size. That one itself may be refused, but it must not stop the program.
+            let far = start + ((u64.MAX - start) / SEALED_PIECE - 1) * SEALED_PIECE
+            assert d.last_piece(far + 100)? == .Some(Span { at: far, len: 100 })
             let _ = try d.last_piece(u64.MAX)
             let pushed = (start / 1_000 + 1) * 1_000
             d.push(file.view_of()[pushed..], mut out)?

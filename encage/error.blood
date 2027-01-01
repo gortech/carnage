@@ -16,8 +16,8 @@ pub enum Error {
     NoMatch
     /// Somebody changed the header.
     HeaderChanged
-    /// The contents are damaged or cut off. Discard what was already decrypted. In [[Reader.open]], only the
-    /// asked part is damaged, or the program gave other bytes than the asked ones.
+    /// The contents are damaged or cut off. Discard what was already decrypted. In [[Reader.open]], only a piece
+    /// of the asked part is damaged, or the program gave other bytes than the asked ones.
     Payload
     /// The installed [[Crypto]] cannot use this kind of key.
     Unsupported

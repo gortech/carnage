@@ -106,12 +106,15 @@ fn open_reader(source: std.os.Fd, key_file: str) -> encage.Reader needs { std.sy
 fn print_part(path: str, key_file: str, start: u64, len: u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, encage.Crypto } fails { std.sys.IoError, std.Malformed, encage.Error } {
     let source = std.sys.Fs.open(path, .Read)?
     defer std.sys.Fs.close_quiet(move source)
-    let reader = open_reader(source, key_file)?
-    defer encage.Reader.close(move reader)
-    let span = reader.span(start, len)
-    let sealed = std.sys.Fs.read_exact_at(source, span.at, span.len)?
     let out = std.bytes.Bytes.new()
-    reader.open(start, len, sealed, mut out)?
+    {
+        let reader = open_reader(source, key_file)?
+        defer encage.Reader.close(move reader)
+        let span = reader.span(start, len)
+        let sealed = std.sys.Fs.read_exact_at(source, span.at, span.len)?
+        reader.open(start, len, sealed, mut out)?
+    }
+    // Only now, because a closed pipe ends the program here, without wiping the key.
     std.sys.Stdio.write_out(out)?
 }
 
