@@ -32,7 +32,8 @@ priv struct Waiting {
 /// complete. When it or any other call fails, discard everything that came before.
 ///
 /// End it with [[Decryptor.finish]], or with [[Decryptor.cancel]] if the program gives up. Blood refuses
-/// a program that forgets both.
+/// a program that forgets both. To read only parts of a file, turn it into a [[Reader]] with
+/// [[Decryptor.reader]].
 pub linear struct Decryptor {
     /// None if the program wants to see the locks first.
     priv identities: Option<Vec<Identity>>
@@ -44,6 +45,8 @@ pub linear struct Decryptor {
     priv held: Vec<u8>
     /// Where the current line of the header starts in `held`.
     priv line: u64
+    /// Where the first piece starts in the file, once the header is complete.
+    priv start: u64
     /// The key of the file until its nonce has come, and then the key of its contents.
     priv key: std.crypto.Secret<HeldKey>
     priv count: u64
@@ -59,7 +62,7 @@ pub fn Decryptor.start(move identities: Vec<Identity>) -> Decryptor { new_decryp
 pub fn Decryptor.start_without_keys() -> Decryptor { new_decryptor(.None) }
 
 priv fn new_decryptor(move identities: Option<Vec<Identity>>) -> Decryptor {
-    Decryptor { identities, waiting: .None, place: .Start, form: .Binary, text: TextReader {}, held: [], line: 0, key: std.crypto.Secret.new(HeldKey { bytes: [0u8; 32] }), count: 0, failed: .None }
+    Decryptor { identities, waiting: .None, place: .Start, form: .Binary, text: TextReader {}, held: [], line: 0, start: 0, key: std.crypto.Secret.new(HeldKey { bytes: [0u8; 32] }), count: 0, failed: .None }
 }
 
 /// What opens the file, while it waits for a key, and otherwise nothing. Any one of the locks is enough.
@@ -129,7 +132,7 @@ pub fn Decryptor.finish(move d: Decryptor, mut out: std.bytes.Bytes) needs { Cry
             // Only an empty file has an empty last piece.
             if d.held.len() < TAG || (d.held.len() == TAG && d.count > 0) { fail Error.Payload }
             let rest = std.mem.take(mut d.held)
-            if !d.unseal(rest, true, mut out)? { fail Error.Payload }
+            if !unseal(d.key, d.count, true, rest, mut out)? { fail Error.Payload }
         }
     }
 }
@@ -217,6 +220,7 @@ priv fn Decryptor.take_binary(mut d: Decryptor, bytes: [u8], mut out: std.bytes.
 priv fn Decryptor.open_header(mut d: Decryptor) needs { Crypto } fails { Error } {
     let bytes = std.mem.take(mut d.held)
     let header = parse_header(bytes)?
+    d.start = bytes.len() + FILE_NONCE
     if d.identities is .Some(identities) {
         let file_key = open_file_key(header, bytes, identities)?
         replace_key(mut d.key, mut file_key)
@@ -250,22 +254,24 @@ priv fn open_file_key(header: Header, bytes: [u8], identities: [Identity]) -> [u
 
 /// Opens a piece of full size, which may be the last one.
 priv fn Decryptor.open_full(mut d: Decryptor, sealed: [u8], mut out: std.bytes.Bytes) needs { Crypto } fails { Error } {
-    if d.unseal(sealed, false, mut out)? { return }
-    if !d.unseal(sealed, true, mut out)? { fail Error.Payload }
+    if unseal(d.key, d.count, false, sealed, mut out)? {
+        d.count += 1
+        return
+    }
+    if !unseal(d.key, d.count, true, sealed, mut out)? { fail Error.Payload }
     d.place = .Ended
 }
 
-/// Adds the contents of a piece to `out` if they are genuine.
-priv fn Decryptor.unseal(mut d: Decryptor, sealed: [u8], last: bool, mut out: std.bytes.Bytes) -> bool needs { Crypto } fails { Error } {
+/// Adds the contents of the piece with this number to `out` if they are genuine.
+priv fn unseal(held: std.crypto.Secret<HeldKey>, number: u64, last: bool, sealed: [u8], mut out: std.bytes.Bytes) -> bool needs { Crypto } fails { Error } {
     let start = out.len()
     out.resize(start + sealed.len() - TAG, 0)
-    let opened = std.crypto.Secret.with_secret(d.key, { key => try Crypto.unseal(key.bytes, piece_nonce(d.count, last), sealed, mut out.slice_mut(start, out.len())) })
+    let opened = std.crypto.Secret.with_secret(held, { key => try Crypto.unseal(key.bytes, piece_nonce(number, last), sealed, mut out.slice_mut(start, out.len())) })
     if opened is .Err(cause) {
         out.truncate(start)
         if cause is .BadTag { return false }
         fail as_error(cause)
     }
-    d.count += 1
     true
 }
 
