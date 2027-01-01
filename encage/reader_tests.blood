@@ -19,11 +19,7 @@ fn part(file: [u8], span: Span) -> [u8] from { file } { file[span.at..span.at + 
 
 fn reader_of(file: [u8], key: Identity) -> Reader needs { Crypto } fails { Error } {
     let (d, span) = opened_start(file, PIECE, file.len(), Decryptor.start([key.clone()]), key)?
-    let .Some(last) = span else {
-        Decryptor.cancel(move d)
-        fail Error.Header
-    }
-    Decryptor.reader(move d, file.len(), part(file, last))?
+    Decryptor.reader(move d, file.len(), part(file, span ?? Span { at: 0, len: 0 }))?
 }
 
 /// Why `file` does not open, or None if it does.
@@ -226,7 +222,7 @@ test "after a wrong passphrase the right one still gives a reader" {
             d.unlock([Identity.from_passphrase("right")?], mut out)?
             assert d.last_piece(file.len())? is .Some(_)
         }
-        let reader = Decryptor.reader(move d, file.len(), file.view_of()[file.len() - 21..])?
+        let reader = Decryptor.reader(move d, file.len(), file.view_of()[file.len() - 5 - TAG..])?
         defer Reader.close(move reader)
         assert read(reader, file, 1, 3)? == b"ell"
     }
@@ -259,7 +255,7 @@ test "a reader that comes too early is refused like a file that ends there" {
     provide { Unaudited, std.sys.Random.Live } {
         let key = Identity.new_x25519()?
         let file = encrypt(b"hello", [key.recipient()?])?
-        let last = file.view_of()[file.len() - 21..]
+        let last = file.view_of()[file.len() - 5 - TAG..]
         assert reader_refusal(waiting_for(file.view_of()[..30])?, file.len(), last) is .Some(Error.Header)
         assert reader_refusal(waiting_for(file)?, file.len(), last) is .Some(Error.NoMatch)
     }

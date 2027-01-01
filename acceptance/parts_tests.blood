@@ -89,8 +89,7 @@ test "parts of a file from age are the same parts of the original" {
         let temp = std.test.TempDir.with_prefix("encage")?
         defer std.test.TempDir.close_quiet(move temp)
         let (plain, file) = (temp.join("plain")?, temp.join("file.age")?)
-        let content: Vec<u8> = []
-        for i in 0..200_000 { content.push((i * 7 % 251).to_u8()) }
+        let content = contents()[3].clone()
         std.sys.Fs.write(plain, content)?
         for lock in [new_lock("x25519", ["-pq=false"])?, new_lock("post-quantum", [])?, Lock { name: "passphrase", identity: "", recipient: "" }] {
             let how: Vec<str> = if lock.identity == "" { ["-e", "-j", "batchpass"] } else { ["-e", "-r", lock.recipient.clone()] }

@@ -87,8 +87,7 @@ for start in 300000 18446744073709551615; do
     ./file part key.txt theirs.age "$start" 10 >part
     test ! -s part
 done
-printf 'wrong\nright' | ./file part no-such-file locked10.age 65500 100 >part 2>/dev/null
-tail -c +65501 plain | head -c 100 | cmp - part
+printf 'wrong\nright' | same_part no-such-file locked10.age 65500 100 2>/dev/null
 no_part() { if ./file part key.txt "$1" "$2" 100 >part 2>said; then echo "a part of $1 was printed" >&2; exit 1; fi; test ! -s part; }
 no_part cut.age 0
 grep -q Payload said

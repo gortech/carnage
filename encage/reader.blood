@@ -86,9 +86,9 @@ pub fn Reader.span(r: Reader, at: u64, len: u64) -> Span {
     if at >= r.total || len == 0 { return Span { at: 0, len: 0 } }
     let end = at + std.num.min(len, r.total - at)
     let (first, last) = (at / PIECE, last_number(end))
-    let start = first * SEALED_PIECE
+    let from = first * SEALED_PIECE
     let stop = std.num.min((last + 1) * PIECE, r.total) + (last + 1) * TAG
-    Span { at: r.start + start, len: stop - start }
+    Span { at: r.start + from, len: stop - from }
 }
 
 /// Adds the part of [[Reader.span]] with the same `at` and `len` to `out`. `sealed` must be exactly the bytes of
