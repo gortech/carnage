@@ -1,6 +1,7 @@
 namespace encage
 
-/// Bytes of an encrypted file that a program must fetch. If `len` is 0, there is nothing to fetch.
+/// A part of a file: for a [[Reader]], the bytes of the encrypted file that a program must fetch, or nothing if
+/// `len` is 0. In [[Damage]], a part of the contents.
 @derive(Copy, Eq, Show)
 pub struct Span {
     at: u64
