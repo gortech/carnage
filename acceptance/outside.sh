@@ -55,6 +55,13 @@ echo mine >cut.part
 if ./file decrypt key.txt theirs.age cut 2>/dev/null; then echo "a file of somebody else was replaced" >&2; exit 1; fi
 test "$(sed -n 1p cut.part)" = mine
 
+# A limit on the size of a file, far below that of this one, stands for a full disk.
+echo mine >full
+if (trap '' XFSZ && ulimit -f 100 && ./file encrypt "$public" plain full 2>said); then echo "a full disk was not noticed" >&2; exit 1; fi
+grep -q 'File too large' said
+test "$(sed -n 1p full)" = mine
+test ! -e full.part
+
 # A file with a passphrase needs no key file. The second of these lines is the right one.
 locked() { AGE_PASSPHRASE=right AGE_PASSPHRASE_WORK_FACTOR=$1 age -e -j batchpass -o "locked$1.age" plain; }
 locked 10
@@ -82,12 +89,67 @@ fn main() fails { carnage.Error } {
         let out = std.bytes.Bytes.new()
         let first = carnage.Encryptor.start([carnage.Identity.new_x25519()?.recipient()?], .Binary, mut out)?
         let second = first.clone()
-        carnage.Encryptor.finish(move first, mut out)?
-        carnage.Encryptor.finish(move second, mut out)?
+        carnage.Encryptor.cancel(move first)
+        carnage.Encryptor.cancel(move second)
     }
 }
 BLOOD
 cd "$work/pure"
 if blood check >said 2>&1; then echo "an encryptor can be cloned" >&2; exit 1; fi
 grep -q not_copyable said
+
+# This program compiles, but without any one of the numbered lines it forgets to end a file.
+cat >ends <<'BLOOD'
+namespace hello
+
+fn look(file: [u8]) needs { carnage.Crypto } {
+    let d = carnage.Decryptor.start_without_keys()
+    let _ = try d.push(file, mut std.bytes.Bytes.new())
+    carnage.Decryptor.cancel(move d) // 1
+}
+
+fn open(file: [u8], key: carnage.Identity) -> Vec<u8> needs { carnage.Crypto } fails { carnage.Error } {
+    let out = std.bytes.Bytes.new()
+    let d = carnage.Decryptor.start([key.clone()])
+    {
+        errdefer carnage.Decryptor.cancel(move d) // 2
+        for byte in file { d.push([byte], mut out)? }
+    }
+    carnage.Decryptor.finish(move d, mut out)?
+    out.into_vec()
+}
+
+fn begin(key: carnage.Identity) needs { std.sys.Random, carnage.Crypto } fails { carnage.Error } {
+    let e = carnage.Encryptor.start([key.recipient()?], .Binary, mut std.bytes.Bytes.new())?
+    carnage.Encryptor.cancel(move e) // 3
+}
+
+fn close(key: carnage.Identity) -> Vec<u8> needs { std.sys.Random, carnage.Crypto } fails { carnage.Error } {
+    let out = std.bytes.Bytes.new()
+    let e = carnage.Encryptor.start([key.recipient()?], .Binary, mut out)?
+    {
+        errdefer carnage.Encryptor.cancel(move e) // 4
+        for byte in b"hello" { e.push([byte], mut out)? }
+    }
+    carnage.Encryptor.finish(move e, mut out)?
+    out.into_vec()
+}
+
+fn main() fails { carnage.Error } {
+    provide { std.sys.Host, carnage.Unaudited } {
+        let key = carnage.Identity.new_x25519()?
+        begin(key)?
+        let file = close(key)?
+        look(file)
+        let _ = open(file, key)?
+    }
+}
+BLOOD
+cp ends main.blood
+blood check
+for line in 1 2 3 4; do
+    grep -v "// $line\$" ends >main.blood
+    if blood check >said 2>&1; then echo "a program compiles without line $line" >&2; exit 1; fi
+    grep -q linear_not_consumed said
+done
 echo "ok"
