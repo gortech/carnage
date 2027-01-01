@@ -29,6 +29,7 @@ fn read_passphrase() -> std.bytes.Bytes needs { std.sys.Stdio, std.sys.Tty } fai
         }
     }
     if line.is_empty() { fail std.sys.IoError { path: "<stdin>", kind: .UnexpectedEof } }
+    if line.len() > LONGEST_PASSPHRASE { fail std.sys.IoError { path: "<stdin>", kind: .Invalid } }
     line
 }
 

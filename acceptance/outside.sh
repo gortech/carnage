@@ -45,7 +45,7 @@ head -c 300000 /dev/urandom >plain
 ./file encrypt "$public" plain ours.age
 age -d -i key.txt ours.age | cmp - plain
 age -r "$public" -o theirs.age plain
-./file decrypt key.txt theirs.age copy
+./file decrypt key.txt theirs.age copy </dev/null
 cmp copy plain
 head -c 200000 theirs.age >cut.age
 if ./file decrypt key.txt cut.age cut 2>/dev/null; then echo "a file that is cut off was opened" >&2; exit 1; fi
@@ -69,8 +69,9 @@ grep -q stdin said
 # Nobody is asked for a passphrase that could not open the file anyway.
 refused locked19.age </dev/null
 grep -q WorkFactor said
-./file decrypt key.txt theirs.age again </dev/null
-cmp again plain
+# The rest of a passphrase that is too long must not be the next try.
+printf '%01025d\n' 1 | refused locked10.age
+grep -q Invalid said
 
 # An encryptor that could be cloned would use the same nonces twice.
 cat >"$work/pure/main.blood" <<'BLOOD'
