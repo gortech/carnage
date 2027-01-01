@@ -1,0 +1,79 @@
+namespace acceptance
+
+// Files that may be damaged, read with permission for damage, as a program outside does it.
+
+const SEALED: u64 = 65_552
+
+/// What comes back from `file` in steps of `step` bytes, and what is damaged.
+fn rescue(file: [u8], move identities: Vec<encage.Identity>, step: u64) -> (Vec<u8>, encage.Damage) needs { encage.Crypto } fails { encage.Error } {
+    let out = std.bytes.Bytes.new()
+    let decryptor = encage.Decryptor.start(move identities)
+    decryptor.allow_damage()
+    {
+        errdefer encage.Decryptor.cancel(move decryptor)
+        let at: u64 = 0
+        while at < file.len() {
+            let end = std.num.min(at + step, file.len())
+            decryptor.push(file[at..end], mut out)?
+            at = end
+        }
+    }
+    let damage = encage.Decryptor.finish_damaged(move decryptor, mut out)?
+    (out.into_vec(), damage)
+}
+
+test "every official file is intact exactly when it decrypts, and only its contents can be damaged" {
+    provide { std.sys.Host, encage.awslc.Sys, encage.awslc.Live } {
+        let mistakes: Vec<str> = []
+        let (all, intact, damaged): (u64, u64, u64) = (0, 0, 0)
+        for name in names()? {
+            all += 1
+            let vector = Vector.read(name)?
+            let whole = try encage.decrypt(vector.file, vector.identities()?)
+            let steps: Vec<u64> = if vector.file.len() < 20_000 { [vector.file.len() + 1, 7] } else { [vector.file.len() + 1] }
+            for step in steps {
+                match try rescue(vector.file, vector.identities()?, step) {
+                    .Ok((plain, damage)) => {
+                        if damage.intact { intact += 1 } else { damaged += 1 }
+                        let right = match whole {
+                            .Ok(contents) => damage == encage.Damage { intact: true, end_seen: true, holes: [] } && plain == contents,
+                            .Err(why) => !damage.intact && why is .Payload,
+                        }
+                        if !right { mistakes.push("$name, in steps of $step: $damage") }
+                    }
+                    .Err(why) => { if !(whole is .Err(other) && other == why) { mistakes.push("$name, in steps of $step: $why") } }
+                }
+            }
+        }
+        assert std.text.join(mistakes, "\n") == ""
+        assert all == 147
+        assert intact > 0 && damaged > 0
+    }
+}
+
+@tag("age")
+@timeout(ms: 120_000)
+test "a damaged piece of a file from age is the only one that is lost" {
+    provide { std.sys.Host, encage.awslc.Sys, encage.awslc.Live } {
+        let temp = std.test.TempDir.with_prefix("encage")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let (plain, file) = (temp.join("plain")?, temp.join("file.age")?)
+        let content = contents()[3].clone()
+        std.sys.Fs.write(plain, content)?
+        let lock = new_lock("post-quantum", [])?
+        let _ = run("age", ["-e", "-r", lock.recipient.clone(), "-o", file.clone(), plain])?
+        let bytes = std.sys.Fs.read(file)?
+        let start = bytes.len() - content.len() - 4 * 16
+        for number in 0u64..4 {
+            let broken = bytes.clone()
+            broken[start + number * SEALED] = broken[start + number * SEALED] ^ 1
+            let (out, damage) = rescue(broken, lock.identities()?, STEP)?
+            let at = number * 65_536
+            let len = std.num.min(65_536, content.len() - at)
+            let expected = content.clone()
+            for i in at..at + len { expected[i] = 0 }
+            assert damage == encage.Damage { intact: false, end_seen: number < 3, holes: [encage.Span { at, len }] }
+            assert out == expected
+        }
+    }
+}

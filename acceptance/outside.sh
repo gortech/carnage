@@ -106,6 +106,25 @@ grep -q Header said
 if ./file part key.txt theirs.age 1 x 2>said; then echo "a length that is no number was accepted" >&2; exit 1; fi
 grep -q 'part KEY-FILE' said
 
+# What is left of a damaged file, with zeros in the place of the second piece, and of one that is cut off.
+rescued() { if ./file rescue key.txt "$1" rescued 2>said; then echo "$1 is not called damaged" >&2; exit 1; fi; grep -q 'this file is damaged' said; }
+rescued damaged.age
+grep -q 'lost: 65536 bytes from 65536 on' said
+if grep -q 'end is missing' said; then echo "the end of damaged.age was not seen" >&2; exit 1; fi
+{ head -c 65536 plain; head -c 65536 /dev/zero; tail -c +131073 plain; } | cmp - rescued
+rescued cut.age
+grep -q 'end is missing' said
+head -c 196608 plain >start
+head -c 196608 rescued | cmp - start
+./file rescue key.txt theirs.age whole 2>said
+cmp whole plain
+test ! -s said
+printf 'right\n' | ./file rescue no-such-file locked10.age whole 2>said
+cmp whole plain
+if ./file rescue key.txt plain nothing 2>said; then echo "a file that is no age file was rescued" >&2; exit 1; fi
+test ! -e nothing
+test ! -e nothing.part
+
 # An encryptor that could be cloned would use the same nonces twice.
 cat >"$work/pure/main.blood" <<'BLOOD'
 namespace hello

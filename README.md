@@ -105,6 +105,7 @@ age-keygen -o key.txt
 blood run examples/file -- encrypt "$(age-keygen -y key.txt)" LICENSE LICENSE.age
 blood run examples/file -- decrypt key.txt LICENSE.age LICENSE.copy
 blood run examples/file -- part key.txt LICENSE.age 0 11
+blood run examples/file -- rescue key.txt LICENSE.age LICENSE.rescued
 ```
 
 **Ask for a passphrase only when a file needs one.** Start with `Decryptor.start_without_keys()`, and push the file until
@@ -132,6 +133,26 @@ the encrypted file it needs, your program fetches them, for example from a stora
 Every byte you get is genuine and from the right place. But only the last piece and the pieces you read are checked, so
 **damage anywhere else stays unnoticed.** A part is in memory as a whole, so read a large one in several steps. Files in
 text form fail with `TextForm`, and you can only decrypt them from the start.
+
+### Rescue a damaged file
+
+Normal decryption stops at the first damaged piece. But every piece of 64 KiB is encrypted on its own, so the others are
+often still good. To get them back:
+
+1. Call `allow_damage` on a new `Decryptor`, and push the whole file as usual. Each damaged piece gives zeros instead, so
+   everything after it stays in its place.
+2. End with `finish_damaged` instead of `finish`. It lists the `holes`, and says whether the file is `intact` and whether
+   its real end was seen.
+
+Some damage costs more than one piece:
+
+- **A damaged header, or damage in the 16 bytes after it:** nothing can be rescued, because no piece opens without them.
+- **Bytes that are missing in the middle or were added there:** everything after that place is lost.
+- **Bytes that were added at the end:** the last piece is lost if it is shorter than 64 KiB, as in most files.
+- **Text form:** works only while the text itself is still valid.
+
+If not one piece is good, `finish_damaged` fails with `Payload`. **Whoever can damage a file also chooses what is missing**,
+so use this only when normal decryption fails and you have no other copy.
 
 ## What you should know
 
