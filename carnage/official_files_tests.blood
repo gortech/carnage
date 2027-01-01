@@ -1,0 +1,207 @@
+namespace carnage
+
+// There is only one way to write a header, the contents and, apart from white space and line ends, the
+// text form. So whatever the library accepts, it must write back with the same bytes.
+
+const FOLDER: str = "acceptance/testkit"
+
+struct Official {
+    expect: str
+    /// Too long in some files that must not open.
+    file_key: Vec<u8>
+    armored: bool
+    file: Vec<u8>
+}
+
+fn Official.read(name: str) -> Official needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.compress.deflate.Error } {
+    let bytes = std.sys.Fs.read("$FOLDER/$name")?
+    let official = Official { expect: "", file_key: [], armored: false, file: [] }
+    let compressed = false
+    let at: u64 = 0
+    while at < bytes.len() {
+        let start = at
+        let end = std.bytes.next_line(bytes, mut at)
+        if start == end { break }
+        let line = std.text.from_utf8_slice(bytes.view_of()[start..end])?
+        let field = std.text.split_once(line, ": ") catch { NotFound => fail std.Malformed { at: start } }
+        match field.before {
+            "expect" => { official.expect = field.after.clone() }
+            "file key" => { official.file_key = std.enc.hex_decode_vec(field.after)? }
+            "armored" => { official.armored = true }
+            "compressed" => { compressed = true }
+            _ => {}
+        }
+    }
+    let rest = bytes.view_of()[at..]
+    official.file = if compressed { std.compress.deflate.inflate_zlib(rest, std.compress.deflate.Options { max_out: 100_000_000 })? } else { rest.to_vec() }
+    official
+}
+
+fn names() -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for entry in std.sys.Fs.list(FOLDER)? { out.push(entry.name.clone()) }
+    out.sort()
+    out
+}
+
+/// Where the header ends, or the end of the file if it does not.
+fn header_end(file: [u8]) -> u64 {
+    let last = std.bytes.find(file, 0, file.len(), "\n---")
+    if last == file.len() { return last }
+    std.num.min(file.find_byte(last + 1, file.len(), '\n') + 1, file.len())
+}
+
+fn from_text(text: [u8]) -> Vec<u8> fails { Error } {
+    let out = std.bytes.Bytes.new()
+    let reader = TextReader {}
+    TextReader.push(mut reader, text, mut out)?
+    TextReader.finish(mut reader, mut out)?
+    out.into_vec()
+}
+
+fn to_text(binary: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("$BEGIN_LINE\n")
+    let writer = TextWriter { held: [] }
+    TextWriter.push(mut writer, binary, mut out)
+    TextWriter.finish(mut writer, mut out)
+    out.into_vec()
+}
+
+/// A text form without what a reader may ignore.
+fn bare(text: [u8]) -> str fails { std.Malformed } {
+    std.text.trim(std.text.replace(std.text.from_utf8_slice(text)?, "\r\n", "\n")).clone()
+}
+
+/// Decrypts what follows a header, and encrypts it again with the same key and nonce.
+fn contents_again(file_key: [u8], contents: [u8]) -> Vec<u8> needs { Crypto } fails { Error } {
+    let plain = std.bytes.Bytes.new()
+    let decryptor = Decryptor.start([])
+    decryptor.place = .Nonce
+    decryptor.file_key.copy_from(file_key)
+    decryptor.push(contents, mut plain)?
+    Decryptor.finish(move decryptor, mut plain)?
+    let nonce = contents[..FILE_NONCE]
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(nonce)
+    let encryptor = Encryptor { key: payload_key(file_key, nonce)?, count: std.cell.Cell.new(0), held: [], form: .Binary, text: TextWriter { held: [] }, failed: .None }
+    encryptor.push(plain, mut out)?
+    Encryptor.finish(move encryptor, mut out)?
+    out.into_vec()
+}
+
+test "every official file that can be read is written again with the same bytes" {
+    provide { std.sys.Host, Unaudited } {
+        let mistakes: Vec<str> = []
+        let (texts, headers, contents) = (0u64, 0u64, 0u64)
+        for name in names()? {
+            let official = Official.read(name)?
+            let file = official.file.clone()
+            if official.armored {
+                file = from_text(official.file) catch {
+                    Error.Armor => {
+                        if official.expect != "armor failure" { mistakes.push("$name: the text form is refused") }
+                        continue
+                    }
+                    _ => ?,
+                }
+                texts += 1
+                if bare(to_text(file))? != bare(official.file)? { mistakes.push("$name: another text form") }
+            }
+            let end = header_end(file)
+            let head = file.view_of()[..end]
+            let header = parse_header(head) catch {
+                Error.Header => {
+                    if official.expect != "header failure" { mistakes.push("$name: the header is refused") }
+                    continue
+                }
+                _ => ?,
+            }
+            headers += 1
+            let again = write_header(header.stanzas, official.file_key)?
+            // One file has a wrong checksum on purpose. Everything before it must still be the same.
+            let same = if official.expect == "HMAC failure" { header.signed } else { end }
+            if again.len() != end || again.view_of()[..same] != head[..same] { mistakes.push("$name: another header") }
+            if official.expect != "success" { continue }
+            contents += 1
+            if contents_again(official.file_key, file.view_of()[end..])?.view_of() != file.view_of()[end..] { mistakes.push("$name: other contents") }
+        }
+        assert std.text.join(mistakes, "\n") == ""
+        // So that the test cannot pass by skipping files.
+        assert (texts, headers, contents) == (11u64, 95u64, 26u64)
+    }
+}
+
+test "the text form has no white space that it does not need" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let to = [Identity.new_x25519()?.recipient()?]
+        // Every length that the last line can have.
+        for len in 0..LINE_BYTES {
+            let text = encrypt(some_bytes(len), to, .Text)?
+            assert text == to_text(from_text(text)?)
+            assert text.view_of().ends_with("\n$END_LINE\n")
+        }
+    }
+}
+
+/// `bytes` with one small change: a byte more, less or different, or a whole part less.
+fn changed(bytes: [u8], mut random: std.rand.Rng) -> Vec<u8> {
+    if bytes.is_empty() { return [] }
+    let odd = b"\n\r\t -=+/>AQgw09z\x00\xa0\xc2"
+    let at = random.below(bytes.len())
+    let other = odd[random.below(odd.len())]
+    let out = bytes[..at].to_vec()
+    match random.below(4) {
+        0 => {
+            out.push(other)
+            out.push_bytes(bytes[at..])
+        }
+        1 => { out.push_bytes(bytes[at + 1..]) }
+        2 => {
+            out.push(other)
+            out.push_bytes(bytes[at + 1..])
+        }
+        _ => { out.push_bytes(bytes[random.range_u64(at, bytes.len())..]) }
+    }
+    out
+}
+
+/// Seeds 0 to 7 run every time. `blood test carnage/official_files_tests.blood --release --seeds 8:1000`
+/// tries others.
+test "a changed file is refused, or written again with the same bytes" (seed: u64) {
+    provide { std.sys.Host, Unaudited } {
+        let texts: Vec<Vec<u8>> = []
+        let heads: Vec<Vec<u8>> = []
+        for name in names()? {
+            let official = Official.read(name)?
+            // A change in a long file rarely meets a place that matters.
+            if official.file.len() > 20_000 { continue }
+            if official.armored { texts.push(official.file) } else { heads.push(official.file.view_of()[..header_end(official.file)].to_vec()) }
+        }
+        let random = std.rand.seeded(seed)
+        let (read_texts, read_heads) = (0u64, 0u64)
+        for _ in 0..25_000 {
+            let text = changed(texts[random.below(texts.len())], mut random)
+            if random.below(2) == 0 { text = changed(text, mut random) }
+            if (try from_text(text)) is .Ok(binary) {
+                read_texts += 1
+                assert bare(to_text(binary))? == bare(text)?
+            }
+            let head = changed(heads[random.below(heads.len())], mut random)
+            if random.below(2) == 0 { head = changed(head, mut random) }
+            if (try parse_header(head)) is .Ok(header) {
+                read_heads += 1
+                // Nobody knows the right checksum, so the one that was read takes its place.
+                let again = write_header(header.stanzas, b"")?
+                again.truncate(header.signed)
+                again.push(' ')
+                push_base64(mut again, header.mac)
+                again.push('\n')
+                assert again == head
+            }
+        }
+        // So that the test cannot pass because everything is refused.
+        assert read_texts > 100
+        assert read_heads > 1_000
+    }
+}

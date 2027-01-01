@@ -2,4 +2,6 @@ Package {
     name: "carnage"
     version: "0.1.0"
     caps: [.Random]
+    // Only the tests read files. Programs that use this package never give it that permission.
+    test_caps: [.Fs]
 }
