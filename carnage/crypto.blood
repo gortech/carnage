@@ -85,12 +85,9 @@ priv struct HeldKey { bytes: [u8; 32] }
 impl std.crypto.SecretStruct for HeldKey {}
 
 impl std.crypto.Wipe for HeldKey {
-    fn wipe_in_place(mut x: HeldKey) { std.mem.volatile_zero(mut x.bytes) }
+    fn wipe_in_place(mut x: HeldKey) { std.crypto.Wipe.wipe_in_place(mut x.bytes) }
     fn wipe_blank() -> HeldKey { HeldKey { bytes: [0u8; 32] } }
-    fn wipe_transfer(mut src: HeldKey, mut dst: HeldKey) {
-        let _ = std.slice.copy_bytes(mut dst.bytes, src.bytes)
-        std.mem.volatile_zero(mut src.bytes)
-    }
+    fn wipe_transfer(mut src: HeldKey, mut dst: HeldKey) { std.crypto.Wipe.wipe_transfer(mut src.bytes, mut dst.bytes) }
 }
 
 /// Gives a key of at most 32 bytes a place of its own in memory, and wipes it where it was. An ordinary
