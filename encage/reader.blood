@@ -1,0 +1,123 @@
+namespace encage
+
+/// Bytes of an encrypted file that a program must fetch. If `len` is 0, there is nothing to fetch.
+@derive(Copy, Eq, Show)
+pub struct Span {
+    at: u64
+    len: u64
+}
+
+/// Reads any part of a large file, without what comes before it. It fetches nothing itself: [[Reader.span]]
+/// says which bytes of the file it needs, and [[Reader.open]] decrypts them.
+///
+/// To get one, push the start of the file into a [[Decryptor]] until [[Decryptor.last_piece]] gives
+/// something, and hand over those bytes with [[Decryptor.reader]].
+///
+/// Every byte that comes out is genuine and from the place that was asked for, and the length of the contents
+/// is certain. But only the last piece and the pieces of each asked part are checked, so damage elsewhere stays
+/// unnoticed.
+///
+/// End it with [[Reader.close]]. Blood refuses a program that forgets it.
+pub linear struct Reader {
+    priv key: std.crypto.Secret<HeldKey>
+    /// Where the first piece starts in the file.
+    priv start: u64
+    /// The length of the contents.
+    priv total: u64
+}
+
+/// The length of the contents of a file with `size` bytes, whose first piece starts at `start`.
+priv fn contents_len(start: u64, size: u64) -> u64 fails { Error } {
+    if size < start + TAG { fail Error.Payload }
+    let sealed = size - start
+    let before = (sealed - 1) / SEALED_PIECE
+    let last = sealed - before * SEALED_PIECE
+    // Only an empty file has an empty last piece.
+    if last < TAG || (last == TAG && before > 0) { fail Error.Payload }
+    before * PIECE + last - TAG
+}
+
+/// The number of the last piece. An empty file has one piece too.
+priv fn last_number(total: u64) -> u64 { total.saturating_sub(1) / PIECE }
+
+/// Where the last piece of a file with `size` bytes is, for [[Decryptor.reader]]. It gives nothing while the
+/// header is not complete or the file waits for a key.
+///
+/// It fails with [[Error.TextForm]] if the file is in text form, and with [[Error.Payload]] if no file can have
+/// this size. Neither changes the decryptor, which can still decrypt the file from the start.
+///
+/// Push the start of the file in steps of at most 64 KiB. With larger ones, `push` already decrypts the first
+/// pieces, and fails if they are damaged.
+pub fn Decryptor.last_piece(d: Decryptor, size: u64) -> Option<Span> fails { Error } {
+    if d.failed is .Some(e) { fail e }
+    if d.place is .Start || d.place is .Header || d.place is .Locked { return .None }
+    if d.form is .Text { fail Error.TextForm }
+    if d.place is .Nonce { return .None }
+    let at = d.start + last_number(contents_len(d.start, size)?) * SEALED_PIECE
+    .Some(Span { at, len: size - at })
+}
+
+/// Ends the decryptor and gives a reader for the same file, if `last` is its last piece. Give the same `size`
+/// as to [[Decryptor.last_piece]], and exactly the bytes that it asked for.
+///
+/// Nothing is left to cancel, also after a failure.
+pub fn Decryptor.reader(move d: Decryptor, size: u64, last: [u8]) -> Reader needs { Crypto } fails { Error } {
+    let total: u64 = 0
+    {
+        errdefer Decryptor.cancel(move d)
+        let .Some(span) = d.last_piece(size)? else { fail if d.place is .Locked { Error.NoMatch } else { Error.Header } }
+        // Otherwise a size that is a few bytes wrong would give a wrong length.
+        if last.len() != span.len { fail Error.Payload }
+        total = contents_len(d.start, size)?
+        if !unseal(d.key, last_number(total), true, last, mut std.bytes.Bytes.new())? { fail Error.Payload }
+    }
+    let Decryptor { key, start, .. } = move d
+    Reader { key, start, total }
+}
+
+/// The length of the contents.
+pub fn Reader.len(r: Reader) -> u64 { r.total }
+
+/// Which bytes of the file hold `len` bytes of its contents from `at` on. They are whole pieces, so even a small
+/// part needs one or two of them. A piece has 64 KiB and 16 bytes more, and only the last one can be shorter.
+///
+/// A part that reaches past the end is cut off there. If nothing is left of it, the span has length 0.
+pub fn Reader.span(r: Reader, at: u64, len: u64) -> Span {
+    if at >= r.total || len == 0 { return Span { at: 0, len: 0 } }
+    let end = at + std.num.min(len, r.total - at)
+    let (first, last) = (at / PIECE, last_number(end))
+    let from = first * SEALED_PIECE
+    let stop = std.num.min((last + 1) * PIECE, r.total) + (last + 1) * TAG
+    Span { at: r.start + from, len: stop - from }
+}
+
+/// Adds the part of [[Reader.span]] with the same `at` and `len` to `out`. `sealed` must be exactly the bytes of
+/// that span.
+///
+/// If it fails, `out` stays as it was, and other parts can still be read. The whole part is in memory at once,
+/// so read a large one in several steps.
+pub fn Reader.open(r: Reader, at: u64, len: u64, sealed: [u8], mut out: std.bytes.Bytes) needs { Crypto } fails { Error } {
+    if sealed.len() != r.span(at, len).len { fail Error.Payload }
+    if sealed.is_empty() { return }
+    let end = at + std.num.min(len, r.total - at)
+    let before = out.len()
+    errdefer out.truncate(before)
+    let plain = std.bytes.Bytes.new()
+    let number = at / PIECE
+    let next: u64 = 0
+    while next < sealed.len() {
+        let stop = next + std.num.min(SEALED_PIECE, sealed.len() - next)
+        plain.clear()
+        if !unseal(r.key, number, number == last_number(r.total), sealed[next..stop], mut plain)? { fail Error.Payload }
+        let start = number * PIECE
+        out.push_bytes(plain.view_of()[std.num.max(at, start) - start..std.num.min(end - start, plain.len())])
+        number += 1
+        next = stop
+    }
+}
+
+/// Ends the reader and wipes the key of the file.
+pub fn Reader.close(move r: Reader) {
+    let Reader { key, .. } = move r
+    std.crypto.Secret.wipe(move key)
+}

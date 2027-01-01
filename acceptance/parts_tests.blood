@@ -1,0 +1,109 @@
+namespace acceptance
+
+// Files that are not read from the start, but in parts, as a program does it with a large file.
+
+const STEP: u64 = 65_536
+/// Shorter than a piece and no divisor of it, so that many parts cross a border.
+const PART: u64 = 40_000
+
+/// A reader for `file`. The keys come first, or `later`, when the file has shown its locks.
+fn reader_for(file: [u8], identities: Vec<encage.Identity>, later: bool) -> encage.Reader needs { encage.Crypto } fails { encage.Error } {
+    let out = std.bytes.Bytes.new()
+    let decryptor = if later { encage.Decryptor.start_without_keys() } else { encage.Decryptor.start(identities.clone()) }
+    let last: Option<encage.Span> = .None
+    {
+        errdefer encage.Decryptor.cancel(move decryptor)
+        let at: u64 = 0
+        while at < file.len() && last is .None {
+            let end = std.num.min(at + STEP, file.len())
+            decryptor.push(file[at..end], mut out)?
+            if decryptor.locks() is .Some(_) { decryptor.unlock(identities, mut out)? }
+            last = decryptor.last_piece(file.len())?
+            at = end
+        }
+    }
+    let .Some(span) = last else {
+        // The file ends before its first piece, and this says why.
+        encage.Decryptor.finish(move decryptor, mut out)?
+        fail encage.Error.Payload
+    }
+    encage.Decryptor.reader(move decryptor, file.len(), file[span.at..span.at + span.len])?
+}
+
+fn add_part(reader: encage.Reader, file: [u8], at: u64, len: u64, mut out: std.bytes.Bytes) needs { encage.Crypto } fails { encage.Error } {
+    let span = reader.span(at, len)
+    reader.open(at, len, file[span.at..span.at + span.len], mut out)?
+}
+
+/// All contents of `file`, read in parts.
+fn in_parts(file: [u8], identities: Vec<encage.Identity>, later: bool) -> Vec<u8> needs { encage.Crypto } fails { encage.Error } {
+    let out = std.bytes.Bytes.new()
+    let reader = reader_for(file, identities, later)?
+    defer encage.Reader.close(move reader)
+    while out.len() < reader.len() { add_part(reader, file, out.len(), PART, mut out)? }
+    out.into_vec()
+}
+
+/// Why `file` has no reader, or None if it has one.
+fn no_reader(file: [u8], identities: Vec<encage.Identity>) -> Option<encage.Error> needs { encage.Crypto } {
+    (try { encage.Reader.close(reader_for(file, identities, false)?) }).err()
+}
+
+test "every official file gives the same in parts as from the start" {
+    provide { std.sys.Host, encage.awslc.Sys, encage.awslc.Live } {
+        let mistakes: Vec<str> = []
+        let (binary, text, opened): (u64, u64, u64) = (0, 0, 0)
+        for name in names()? {
+            let vector = Vector.read(name)?
+            let whole = try { encage.decrypt(vector.file, vector.identities()?)? }.ok()
+            if name.starts_with("armor_") {
+                text += 1
+                let why = no_reader(vector.file, vector.identities()?)
+                if why is .None || (whole is .Some(_) && why != .Some(encage.Error.TextForm)) { mistakes.push("$name: $why") }
+                continue
+            }
+            binary += 1
+            if whole is .Some(_) { opened += 1 }
+            for later in [false, true] {
+                let parts = try { in_parts(vector.file, vector.identities()?, later)? }.ok()
+                if parts != whole { mistakes.push("$name, with the keys later: $later") }
+            }
+        }
+        assert std.text.join(mistakes, "\n") == ""
+        assert (binary, text) == (110, 37)
+        assert opened > 0
+    }
+}
+
+test "an empty last piece after another one is already refused when opening" {
+    provide { std.sys.Host, encage.awslc.Sys, encage.awslc.Live } {
+        let vector = Vector.read("stream_last_chunk_empty")?
+        assert no_reader(vector.file, vector.identities()?) == .Some(encage.Error.Payload)
+    }
+}
+
+@tag("age")
+@timeout(ms: 120_000)
+test "parts of a file from age are the same parts of the original" {
+    provide { std.sys.Host, encage.awslc.Sys, encage.awslc.Live } {
+        let temp = std.test.TempDir.with_prefix("encage")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let (plain, file) = (temp.join("plain")?, temp.join("file.age")?)
+        let content = contents()[3].clone()
+        std.sys.Fs.write(plain, content)?
+        for lock in [new_lock("x25519", ["-pq=false"])?, new_lock("post-quantum", [])?, Lock { name: "passphrase", identity: "", recipient: "" }] {
+            let how: Vec<str> = if lock.identity == "" { ["-e", "-j", "batchpass"] } else { ["-e", "-r", lock.recipient.clone()] }
+            let _ = run("age", with(how, ["-o", file.clone(), plain.clone()]))?
+            let bytes = std.sys.Fs.read(file)?
+            let reader = reader_for(bytes, lock.identities()?, false)?
+            defer encage.Reader.close(move reader)
+            assert reader.len() == 200_000
+            for (at, len) in [(0u64, 100u64), (65_500, 100), (100_000, 70_000), (199_900, 100)] {
+                let out = std.bytes.Bytes.new()
+                add_part(reader, bytes, at, len, mut out)?
+                assert out.into_vec() == content.view_of()[at..at + len]
+            }
+            std.sys.Fs.remove(file)?
+        }
+    }
+}

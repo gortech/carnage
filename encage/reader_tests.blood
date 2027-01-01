@@ -1,0 +1,277 @@
+namespace encage
+
+/// Gives the start of `file` in steps until the last piece has a place, and the key when the file waits for it.
+fn opened_start(file: [u8], step: u64, size: u64, move d: Decryptor, key: Identity) -> (Decryptor, Option<Span>) needs { Crypto } fails { Error } {
+    errdefer Decryptor.cancel(move d)
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < file.len() {
+        let end = std.num.min(at + step, file.len())
+        d.push(file[at..end], mut out)?
+        if d.locks() is .Some(_) { d.unlock([key.clone()], mut out)? }
+        if d.last_piece(size)? is .Some(span) { return (d, .Some(span)) }
+        at = end
+    }
+    (d, .None)
+}
+
+fn part(file: [u8], span: Span) -> [u8] from { file } { file[span.at..span.at + span.len] }
+
+fn reader_of(file: [u8], key: Identity) -> Reader needs { Crypto } fails { Error } {
+    let (d, span) = opened_start(file, PIECE, file.len(), Decryptor.start([key.clone()]), key)?
+    Decryptor.reader(move d, file.len(), part(file, span ?? Span { at: 0, len: 0 }))?
+}
+
+/// Why `file` does not open, or None if it does.
+fn refused(file: [u8], key: Identity) -> Option<Error> needs { Crypto } { (try { Reader.close(reader_of(file, key)?) }).err() }
+
+/// Why the last piece does not open `file`, or None if it does.
+fn reader_refusal(move d: Decryptor, size: u64, last: [u8]) -> Option<Error> needs { Crypto } {
+    (try { Reader.close(Decryptor.reader(move d, size, last)?) }).err()
+}
+
+fn read(reader: Reader, file: [u8], at: u64, len: u64) -> Vec<u8> needs { Crypto } fails { Error } {
+    let out = std.bytes.Bytes.new()
+    reader.open(at, len, part(file, reader.span(at, len)), mut out)?
+    out.into_vec()
+}
+
+test "parts around every border of a piece come back" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let key = Identity.new_x25519()?
+        for len in [0u64, 1, PIECE - 1, PIECE, PIECE + 1, 2 * PIECE, 2 * PIECE + 1] {
+            let plain = some_bytes(len)
+            let file = encrypt(plain, [key.recipient()?])?
+            let reader = reader_of(file, key)?
+            defer Reader.close(move reader)
+            assert reader.len() == len
+            let places: Vec<u64> = []
+            for place in [0u64, 1, PIECE - 1, PIECE, PIECE + 1, 2 * PIECE - 1, 2 * PIECE, 2 * PIECE + 1] { if place <= len { places.push(place) } }
+            for from in places {
+                assert read(reader, file, from, u64.MAX)? == plain.view_of()[from..]
+                for to in places {
+                    if to < from { continue }
+                    assert read(reader, file, from, to - from)? == plain.view_of()[from..to]
+                }
+            }
+        }
+    }
+}
+
+test "a part needs one range, and a small one at most two pieces" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let key = Identity.new_x25519()?
+        let plain = some_bytes(2 * PIECE + 500)
+        let file = encrypt(plain, [key.recipient()?])?
+        let reader = reader_of(file, key)?
+        defer Reader.close(move reader)
+        let start = file.len() - 2 * SEALED_PIECE - 500 - TAG
+        assert reader.span(PIECE - 10, 20) == Span { at: start, len: 2 * SEALED_PIECE }
+        assert read(reader, file, PIECE - 10, 20)? == plain.view_of()[PIECE - 10..PIECE + 10]
+        assert reader.span(PIECE, 100) == Span { at: start + SEALED_PIECE, len: SEALED_PIECE }
+        assert reader.span(2 * PIECE + 1, 100) == Span { at: start + 2 * SEALED_PIECE, len: 500 + TAG }
+    }
+}
+
+test "a part that reaches past the end is shorter, and one after the end is empty" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let key = Identity.new_x25519()?
+        let plain = some_bytes(100)
+        let file = encrypt(plain, [key.recipient()?])?
+        let reader = reader_of(file, key)?
+        defer Reader.close(move reader)
+        let most = u64.MAX
+        assert read(reader, file, 80, 50)? == plain.view_of()[80..]
+        assert read(reader, file, 1, most)? == plain.view_of()[1..]
+        for (at, len) in [(100u64, 50u64), (5_000, 50), (most, 50), (most, most), (50, 0)] {
+            assert reader.span(at, len).len == 0
+            assert read(reader, file, at, len)?.is_empty()
+        }
+    }
+}
+
+test "a file that was cut off after a piece does not open" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let key = Identity.new_x25519()?
+        let file = encrypt(some_bytes(3 * PIECE), [key.recipient()?])?
+        assert refused(file, key) is .None
+        assert refused(file.view_of()[..file.len() - SEALED_PIECE], key) is .Some(Error.Payload)
+        assert refused(file.view_of()[..file.len() - 1], key) is .Some(Error.Payload)
+    }
+}
+
+test "a wrong size never gives a wrong length, although the last piece is genuine" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let key = Identity.new_x25519()?
+        for len in [1_000u64, PIECE + 1_000] {
+            let file = encrypt(some_bytes(len), [key.recipient()?])?
+            let (first, right) = opened_start(file, PIECE, file.len(), Decryptor.start([key.clone()]), key)?
+            Decryptor.cancel(move first)
+            let last = part(file, right.get()?)
+            for size in [file.len() - 5, file.len() + 5] {
+                let (d, _) = opened_start(file, PIECE, size, Decryptor.start([key.clone()]), key)?
+                assert reader_refusal(move d, size, last) is .Some(Error.Payload)
+            }
+        }
+    }
+}
+
+test "a damaged piece fails alone, and adds nothing" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let key = Identity.new_x25519()?
+        let plain = some_bytes(3 * PIECE)
+        let file = encrypt(plain, [key.recipient()?])?
+        let at = file.len() - 2 * SEALED_PIECE + 9
+        file[at] = file[at] ^ 1
+        let reader = reader_of(file, key)?
+        defer Reader.close(move reader)
+        let out = std.bytes.Bytes.new()
+        out.push_str("before")
+        // Inside the damaged piece, and from the genuine one before it.
+        for (from, len) in [(PIECE + 5, 10u64), (10u64, PIECE + 10)] {
+            assert (try reader.open(from, len, part(file, reader.span(from, len)), mut out)) is .Err(Error.Payload)
+            assert out.view_of() == b"before"
+        }
+        assert read(reader, file, 0, PIECE)? == plain.view_of()[..PIECE]
+        assert read(reader, file, 2 * PIECE, PIECE)? == plain.view_of()[2 * PIECE..]
+    }
+}
+
+test "other bytes than the asked ones are refused, and the right ones still open" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let key = Identity.new_x25519()?
+        let plain = some_bytes(3 * PIECE)
+        let file = encrypt(plain, [key.recipient()?])?
+        let reader = reader_of(file, key)?
+        defer Reader.close(move reader)
+        let right = reader.span(PIECE, 10)
+        let out = std.bytes.Bytes.new()
+        for wrong in [reader.span(0, 10), Span { at: right.at, len: right.len - 1 }, Span { at: right.at, len: right.len + 1 }, Span { at: 0, len: 0 }] {
+            assert (try reader.open(PIECE, 10, part(file, wrong), mut out)) is .Err(Error.Payload)
+        }
+        // Nothing was asked for, so nothing may come.
+        assert (try reader.open(3 * PIECE, 10, b"x", mut out)) is .Err(Error.Payload)
+        assert out.is_empty()
+        reader.open(PIECE, 10, part(file, right), mut out)?
+        assert out.into_vec() == plain.view_of()[PIECE..PIECE + 10]
+    }
+}
+
+test "a size that no file can have is refused, and the file still decrypts from the start" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let key = Identity.new_x25519()?
+        let plain = some_bytes(2 * PIECE)
+        let file = encrypt(plain, [key.recipient()?])?
+        let start = file.len() - 2 * SEALED_PIECE
+        let (d, span) = opened_start(file, 1_000, file.len(), Decryptor.start([key.clone()]), key)?
+        let out = std.bytes.Bytes.new()
+        {
+            errdefer Decryptor.cancel(move d)
+            assert span == .Some(Span { at: start + SEALED_PIECE, len: SEALED_PIECE })
+            for size in [0u64, 50, start, start + 15, start + SEALED_PIECE + 15, start + SEALED_PIECE + 16] {
+                assert (try d.last_piece(size)) is .Err(Error.Payload)
+            }
+            assert d.last_piece(start + 16)? == .Some(Span { at: start, len: 16 })
+            assert d.last_piece(start + SEALED_PIECE + 17)? == .Some(Span { at: start + SEALED_PIECE, len: 17 })
+            // Close to the largest size. That one itself may be refused, but it must not stop the program.
+            let far = start + ((u64.MAX - start) / SEALED_PIECE - 1) * SEALED_PIECE
+            assert d.last_piece(far + 100)? == .Some(Span { at: far, len: 100 })
+            let _ = try d.last_piece(u64.MAX)
+            let pushed = (start / 1_000 + 1) * 1_000
+            d.push(file.view_of()[pushed..], mut out)?
+        }
+        Decryptor.finish(move d, mut out)?
+        assert out.into_vec() == plain
+    }
+}
+
+test "the last piece has a place as soon as the nonce is complete, with the key first or later" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let key = Identity.new_x25519()?
+        let plain = some_bytes(300)
+        let file = encrypt(plain, [key.recipient()?])?
+        let start = file.len() - 300 - TAG
+        for later in [false, true] {
+            let first = if later { Decryptor.start_without_keys() } else { Decryptor.start([key.clone()]) }
+            let (early, nothing) = opened_start(file.view_of()[..start - 1], 1, file.len(), move first, key)?
+            Decryptor.cancel(move early)
+            assert nothing is .None
+            let again = if later { Decryptor.start_without_keys() } else { Decryptor.start([key.clone()]) }
+            let (d, span) = opened_start(file.view_of()[..start], 1, file.len(), move again, key)?
+            {
+                errdefer Decryptor.cancel(move d)
+                assert span == .Some(Span { at: start, len: 300 + TAG })
+            }
+            let reader = Decryptor.reader(move d, file.len(), file.view_of()[start..])?
+            defer Reader.close(move reader)
+            assert read(reader, file, 100, 100)? == plain.view_of()[100..200]
+        }
+    }
+}
+
+test "after a wrong passphrase the right one still gives a reader" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let file = encrypt(b"hello", [Recipient.from_passphrase("right")?.with_work(10)?])?
+        let d = waiting_for(file)?
+        let out = std.bytes.Bytes.new()
+        {
+            errdefer Decryptor.cancel(move d)
+            assert d.last_piece(file.len())? is .None
+            assert (try d.unlock([Identity.from_passphrase("wrong")?], mut out)) is .Err(Error.NoMatch)
+            assert d.last_piece(file.len())? is .None
+            d.unlock([Identity.from_passphrase("right")?], mut out)?
+            assert d.last_piece(file.len())? is .Some(_)
+        }
+        let reader = Decryptor.reader(move d, file.len(), file.view_of()[file.len() - 5 - TAG..])?
+        defer Reader.close(move reader)
+        assert read(reader, file, 1, 3)? == b"ell"
+    }
+}
+
+test "the text form is named, and still decrypts from the start" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let key = Identity.new_x25519()?
+        for len in [5u64, PIECE + 5] {
+            let plain = some_bytes(len)
+            let file = encrypt(plain, [key.recipient()?], .Text)?
+            let d = waiting_for(file)?
+            let out = std.bytes.Bytes.new()
+            {
+                errdefer Decryptor.cancel(move d)
+                assert d.last_piece(file.len())? is .None
+                d.unlock([key.clone()], mut out)?
+                assert (try d.last_piece(file.len())) is .Err(Error.TextForm)
+            }
+            Decryptor.finish(move d, mut out)?
+            assert out.into_vec() == plain
+            assert refused(file, key) is .Some(Error.TextForm)
+        }
+        assert refused(b"just some text\n", key) is .Some(Error.Armor)
+        assert refused(b"just some text", key) is .Some(Error.Header)
+    }
+}
+
+test "a reader that comes too early is refused like a file that ends there" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let key = Identity.new_x25519()?
+        let file = encrypt(b"hello", [key.recipient()?])?
+        let last = file.view_of()[file.len() - 5 - TAG..]
+        assert reader_refusal(waiting_for(file.view_of()[..30])?, file.len(), last) is .Some(Error.Header)
+        assert reader_refusal(waiting_for(file)?, file.len(), last) is .Some(Error.NoMatch)
+    }
+}
+
+test "pieces that were already decrypted do not matter" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let key = Identity.new_x25519()?
+        // With a full last piece, and with one that still waits for its end.
+        for len in [2 * PIECE, 2 * PIECE + 5] {
+            let plain = some_bytes(len)
+            let file = encrypt(plain, [key.recipient()?])?
+            let (d, span) = opened_start(file, file.len(), file.len(), Decryptor.start([key.clone()]), key)?
+            let reader = Decryptor.reader(move d, file.len(), part(file, span ?? Span { at: 0, len: 0 }))?
+            defer Reader.close(move reader)
+            assert read(reader, file, 0, len)? == plain
+        }
+    }
+}

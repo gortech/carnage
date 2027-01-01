@@ -6,6 +6,9 @@ pub enum Error {
     /// This is not an age file. Or it is one in text form, but that form is not exactly as the format
     /// asks, or something stands before or after it.
     Armor
+    /// The file is in text form, and a [[Reader]] needs the binary form. A [[Decryptor]] can still decrypt it
+    /// from the start.
+    TextForm
     /// The header is not exactly as the format asks, or the file ends before its header does.
     Header
     /// None of the keys opens this file. A wrong passphrase also gives this, and so does going on with a
@@ -13,7 +16,8 @@ pub enum Error {
     NoMatch
     /// Somebody changed the header.
     HeaderChanged
-    /// The contents are damaged or cut off. Discard what was already decrypted.
+    /// The contents are damaged or cut off. Discard what was already decrypted. In [[Reader.open]], only a piece
+    /// of the asked part is damaged, or the program gave other bytes than the asked ones.
     Payload
     /// The installed [[Crypto]] cannot use this kind of key.
     Unsupported
