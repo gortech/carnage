@@ -3,7 +3,7 @@
 <h1>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
-    <img src="docs/assets/logo.svg" alt="encage" width="333">
+    <img src="docs/assets/logo.svg" alt="encage" width="400">
   </picture>
 </h1>
 
