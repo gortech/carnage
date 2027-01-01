@@ -114,8 +114,7 @@ if grep -q 'end is missing' said; then echo "the end of damaged.age was not seen
 { head -c 65536 plain; head -c 65536 /dev/zero; tail -c +131073 plain; } | cmp - rescued
 rescued cut.age
 grep -q 'end is missing' said
-head -c 196608 plain >start
-head -c 196608 rescued | cmp - start
+cmp -n 196608 rescued plain
 ./file rescue key.txt theirs.age whole 2>said
 cmp whole plain
 test ! -s said

@@ -1,6 +1,6 @@
 // The few functions of AWS-LC that encage needs, with every length checked and every secret on the
-// stack cleared. Each returns 1, or 0 after clearing its output. encage_unseal returns 0 only if the sealed
-// bytes or their key are wrong, and -1 if something else failed.
+// stack cleared. Each returns 1, or 0 after clearing its output. encage_unseal returns 0 if the sealed bytes,
+// their key or a length is wrong, and -1 if something else failed.
 
 #include <stddef.h>
 #include <stdint.h>

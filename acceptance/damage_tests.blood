@@ -3,7 +3,7 @@ namespace acceptance
 // Files that may be damaged, read with permission for damage, as a program outside does it.
 
 const PIECE: u64 = 65_536
-const SEALED: u64 = PIECE + 16
+const SEALED_PIECE: u64 = PIECE + 16
 
 /// What comes back from `file` in steps of `step` bytes, and what is damaged.
 fn rescue(file: [u8], move identities: Vec<encage.Identity>, step: u64) -> (Vec<u8>, encage.Damage) needs { encage.Crypto } fails { encage.Error } {
@@ -67,7 +67,7 @@ test "a damaged piece of a file from age is the only one that is lost" {
         let start = bytes.len() - content.len() - 4 * 16
         for number in 0u64..4 {
             let broken = bytes.clone()
-            broken[start + number * SEALED] = broken[start + number * SEALED] ^ 1
+            broken[start + number * SEALED_PIECE] = broken[start + number * SEALED_PIECE] ^ 1
             let (out, damage) = rescue(broken, lock.identities()?, STEP)?
             let at = number * PIECE
             let len = std.num.min(PIECE, content.len() - at)

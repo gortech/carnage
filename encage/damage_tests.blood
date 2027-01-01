@@ -65,6 +65,12 @@ fn with_more(file: [u8], count: u64) -> Vec<u8> {
     out
 }
 
+fn without_byte(file: [u8], at: u64) -> Vec<u8> {
+    let out = file[..at].to_vec()
+    out.push_bytes(file[at + 1..])
+    out
+}
+
 test "only the damaged pieces are lost, and zeros take their place" {
     provide { Unaudited, std.sys.Random.Live } {
         let key = Identity.new_x25519()?
@@ -169,8 +175,8 @@ test "pieces at another place than their own are lost, and without one that is l
         let key = Identity.new_x25519()?
         let plain = some_bytes(3 * PIECE + 5)
         let file = encrypt(plain, [key.recipient()?])?
-        let start = file.len() - plain.len() - 4 * TAG
-        let (first, second, third) = (start, start + SEALED_PIECE, start + 2 * SEALED_PIECE)
+        let first = file.len() - plain.len() - 4 * TAG
+        let (second, third) = (first + SEALED_PIECE, first + 2 * SEALED_PIECE)
         let bytes = file.view_of()
         let swapped = bytes[..first].to_vec()
         swapped.push_bytes(bytes[second..third])
@@ -178,20 +184,13 @@ test "pieces at another place than their own are lost, and without one that is l
         swapped.push_bytes(bytes[third..])
         let holes = [Span { at: 0, len: 2 * PIECE }]
         assert rescued(swapped, key)? == (with_zeros(plain, holes.to_vec()), Damage { intact: false, end_seen: true, holes: holes.to_vec() })
-        // One byte is missing in the first piece, and then also right after it.
-        for at in [first + 5, second] {
-            let moved = bytes[..at].to_vec()
-            moved.push_bytes(bytes[at + 1..])
-            if at == second {
-                let (out, damage) = rescued(moved, key)?
-                assert out.view_of()[..PIECE] == plain.view_of()[..PIECE]
-                assert damage.holes == [Span { at: PIECE, len: out.len() - PIECE }]
-            } else {
-                assert rescue_refusal(moved, key) is .Some(Error.Payload)
-            }
-        }
+        // A byte is missing right after the first piece, so only that one is still in its place.
+        let (out, damage) = rescued(without_byte(file, second), key)?
+        assert out.view_of()[..PIECE] == plain.view_of()[..PIECE]
+        assert damage.holes == [Span { at: PIECE, len: out.len() - PIECE }]
+        assert rescue_refusal(without_byte(file, first + 5), key) is .Some(Error.Payload)
         // Nothing is left of the contents at all.
-        assert rescue_refusal(bytes[..start], key) is .Some(Error.Payload)
+        assert rescue_refusal(bytes[..first], key) is .Some(Error.Payload)
     }
 }
 
@@ -247,21 +246,22 @@ test "permission for damage does not undo a failure, and does not forget what it
     provide { Unaudited, std.sys.Random.Live } {
         let key = Identity.new_x25519()?
         let file = encrypt(some_bytes(2 * PIECE), [key.recipient()?])?
-        break_piece(mut file, file.len() - 2 * SEALED_PIECE, 0)
+        break_piece(mut file, file.len() - 2 * SEALED_PIECE, 1)
         let out = std.bytes.Bytes.new()
         let late = Decryptor.start([key.clone()])
         assert (try late.push(file, mut out)) is .Err(Error.Payload)
         late.allow_damage()
         assert (try late.push(b"x", mut out)) is .Err(Error.Payload)
         assert (try Decryptor.finish_damaged(move late, mut out)) is .Err(Error.Payload)
-        assert out.is_empty()
+        // The first piece had already come out.
+        assert out.len() == PIECE
         let twice = allowing(key)
         {
             errdefer Decryptor.cancel(move twice)
             twice.push(file, mut out)?
         }
         twice.allow_damage()
-        assert Decryptor.finish_damaged(move twice, mut out)?.holes == [Span { at: 0, len: PIECE }]
+        assert Decryptor.finish_damaged(move twice, mut out)?.holes == [Span { at: PIECE, len: PIECE }]
     }
 }
 
