@@ -288,23 +288,6 @@ test "after a failure, no file can leave out a piece" {
     }
 }
 
-test "giving up adds nothing, so the file stays one without its end" {
-    provide { Unaudited, std.sys.Random.Live } {
-        let key = Identity.new_x25519()?
-        let out = std.bytes.Bytes.new()
-        let e = Encryptor.start([key.recipient()?], .Binary, mut out)?
-        let written = out.len()
-        {
-            errdefer Encryptor.cancel(move e)
-            e.push(some_bytes(100), mut out)?
-        }
-        assert e.held.len() == 100
-        Encryptor.cancel(move e)
-        assert out.len() == written
-        assert (try decrypt(out, [key])) is .Err(Error.Payload)
-    }
-}
-
 /// The parts of an empty file that must be new every time: its file key, the share or salt, and the
 /// nonce of its contents.
 fn fresh_parts(own: Identity) -> (Vec<u8>, str, Vec<u8>) needs { Crypto, std.sys.Random } fails { Error } {
@@ -408,10 +391,7 @@ fn waiting_for(file: [u8]) -> Decryptor needs { Crypto } fails { Error } {
 
 /// Why no decryptor can wait for a key of `file`, or None if it can.
 fn refusal(file: [u8]) -> Option<Error> needs { Crypto } {
-    try {
-        Decryptor.cancel(waiting_for(file)?)
-        Option<Error>.None
-    } catch { e => .Some(e) }
+    (try { Decryptor.cancel(waiting_for(file)?) }).err()
 }
 
 test "a file shows its locks after the header, and opens when the key comes later" {

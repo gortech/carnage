@@ -53,13 +53,13 @@ test ! -e cut
 test ! -e cut.part
 echo mine >cut.part
 if ./file decrypt key.txt theirs.age cut 2>/dev/null; then echo "a file of somebody else was replaced" >&2; exit 1; fi
-test "$(sed -n 1p cut.part)" = mine
+echo mine | cmp - cut.part
 
 # A limit on the size of a file, far below that of this one, stands for a full disk.
 echo mine >full
 if (trap '' XFSZ && ulimit -f 100 && ./file encrypt "$public" plain full 2>said); then echo "a full disk was not noticed" >&2; exit 1; fi
 grep -q 'File too large' said
-test "$(sed -n 1p full)" = mine
+echo mine | cmp - full
 test ! -e full.part
 
 # A file with a passphrase needs no key file. The second of these lines is the right one.
