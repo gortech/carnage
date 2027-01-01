@@ -453,7 +453,7 @@ test "without a key a file cannot go on, and nothing more is kept" {
             assert d.held.len() == held
             assert d.locks() is .None
             assert (try d.unlock([key.clone()], mut out)) is .Err(Error.NoMatch)
-            assert (try Decryptor.finish(waiting_for(file)?, mut out)) is .Err(Error.NoMatch)
+            assert (try Decryptor.finish(waiting_for(file.view_of()[..1_000])?, mut out)) is .Err(Error.NoMatch)
             assert out.is_empty()
         }
     }

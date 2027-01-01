@@ -70,6 +70,7 @@ refused locked19.age </dev/null
 grep -q WorkFactor said
 ./file decrypt key.txt theirs.age again </dev/null
 cmp again plain
+
 # An encryptor that could be cloned would use the same nonces twice.
 cat >"$work/pure/main.blood" <<'BLOOD'
 namespace hello
