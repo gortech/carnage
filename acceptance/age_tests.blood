@@ -1,6 +1,7 @@
 namespace acceptance
 
-// These tests run the original age, version 1.3 or newer, with its plugin for passphrases.
+// These tests run the original age with its plugin for passphrases. It must be version 1.3.2 or newer, the first
+// with the same limits for a header.
 
 const PASSPHRASE: str = "correct horse battery staple"
 

@@ -202,6 +202,21 @@ test "some white space may surround the text form, but not any amount" {
     }
 }
 
+test "every kind of white space may surround the text form, also when it arrives in parts" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let key = Identity.new_x25519()?
+        let text = std.text.from_utf8(encrypt(b"hello", [key.recipient()?], .Text)?)?
+        // The last of these characters takes three bytes, so single bytes split it.
+        let file = std.bytes.of_str("\u{b}\n$text\u{a0}\u{3000}")
+        let d = Decryptor.start([key.clone()])
+        let out = std.bytes.Bytes.new()
+        for c in file { d.push([c], mut out)? }
+        Decryptor.finish(move d, mut out)?
+        assert out.into_vec() == b"hello"
+        assert (try decrypt(file.view_of()[..file.len() - 1], [key])) is .Err(Error.Armor)
+    }
+}
+
 test "a line of the text form that never ends does not fill the memory" {
     provide { Unaudited } {
         let decryptor = Decryptor.start([])
@@ -271,6 +286,24 @@ test "no two files share a key, a share, a salt or a nonce" {
             assert key != other_key
             assert share != other_share
             assert nonce != other_nonce
+        }
+    }
+}
+
+test "an entry of a header has at most as many arguments as age allows" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let own = Identity.new_x25519()?
+        let file = encrypt(b"hello", [own.recipient()?])?
+        let signed = file.len() - b"hello".len() - TAG - FILE_NONCE
+        let header = parse_header(file.view_of()[..signed])?
+        let file_key = find_file_key([own.clone()], header.stanzas)?
+        for (count, opens) in [(128u64, true), (129u64, false)] {
+            let stanzas = header.stanzas.clone()
+            stanzas.push(Stanza { kind: "x", args: Vec.filled(count, "a"), body: [] })
+            let other = write_header(stanzas, file_key)?
+            other.push_bytes(file.view_of()[signed..])
+            let result = try decrypt(other, [own.clone()])
+            if opens { assert result is .Ok(_) } else { assert result is .Err(Error.Header) }
         }
     }
 }

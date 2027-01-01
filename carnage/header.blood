@@ -8,6 +8,8 @@ priv const LINE_BYTES: u64 = 48
 /// The most recipients of one file, so that a file cannot ask for endless work. The original age has the
 /// same limit.
 pub const MAX_RECIPIENTS: u64 = 1_024
+/// The most arguments of an entry, not counting its kind. The original age has the same limit.
+priv const MAX_ARGUMENTS: u64 = 128
 
 /// The key of a file, wrapped for one recipient.
 priv struct Stanza {
@@ -34,6 +36,7 @@ priv fn push_base64(mut out: Vec<u8>, bytes: [u8]) { out.push_bytes(std.enc.base
 priv fn arguments(line: [u8], mark: str) -> Vec<str> fails { Error } {
     if !line.starts_with(mark) { fail Error.Header }
     for c in line { if c < ' ' || c > '~' { fail Error.Header } }
+    if std.bytes.count_byte(line[mark.len()..], ' ') > MAX_ARGUMENTS { fail Error.Header }
     let text = std.text.from_utf8_slice(line[mark.len()..]) catch { std.Malformed { .. } => fail Error.Header }
     let args = text.split(" ")
     for arg in args { if arg.is_empty() { fail Error.Header } }

@@ -107,6 +107,6 @@ complete. The example writes to a second file first, and renames it at the end.
 
 ```sh
 blood test --skip-tag age    # every official test file, with both kinds of cryptography
-blood test --tag age         # both ways with the original age, which must be installed
+blood test --tag age         # both ways with the original age, which must be 1.3.2 or newer
 acceptance/outside.sh        # the last commit, as your program would install it
 ```
