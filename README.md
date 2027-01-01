@@ -110,8 +110,11 @@ blood run examples/file -- decrypt key.txt LICENSE.age LICENSE.copy
 `locks()` shows which kinds of keys open it. Then give a key with `unlock`. After a wrong passphrase, call `unlock` again
 with the next one. The locks are only a claim until a key has opened the file, because anybody can change them.
 
-**When decrypting fails, discard what you already have.** Every piece is genuine, but only the end shows whether the file is
-complete. The example writes to a second file first, and renames it at the end.
+**End every file.** Call `finish` when it is complete, and `cancel` when your program gives up, for example because the disk
+is full. Otherwise your program does not compile. `cancel` does not remove a half-written file. That stays your job.
+
+**When decrypting fails or you call `cancel`, discard what you already have.** Every piece is genuine, but only the end shows
+whether the file is complete. The example writes to a second file first, and renames it at the end.
 
 ## What you should know
 
@@ -121,8 +124,13 @@ complete. The example writes to a second file first, and renames it at the end.
   more than 256 MiB fails with `WorkFactor` until you allow it with `identity.with_limit(22)`.
 - **A file has at most 1,024 recipients,** as with age.
 - **A wrong passphrase looks like a wrong key.** Both give `NoMatch`.
-- **Secrets stay in memory for a while.** Keys and passphrases never appear in an error or when you print a value. The
-  library erases the keys it calculates, but not the ones you give it, and Blood cannot promise that no copy remains.
+- **Secrets stay in memory for a while.** Keys and passphrases never appear in an error or when you print a value.
+  `finish` and `cancel` erase the key of the file, but copies from calculating and using it can remain, and the keys you
+  give the library are not erased.
+- **A crash erases nothing,** and neither does Ctrl+C. If that matters, your program can catch Ctrl+C and turn off core
+  dumps, which save the whole memory after a crash. An encrypted disk also protects what the system moves there.
+- **Blood overlooks a forgotten end in rare cases.** So do not put a call that can fail inside the call to `finish` or
+  `cancel`. Call it before.
 - **It can only ask for random numbers.** It cannot open files, use the network or start other programs, and Blood checks
   that. Whatever needs more, such as plugins or hardware keys, belongs in a package of its own. AWS-LC is C code, which
   Blood cannot check.
