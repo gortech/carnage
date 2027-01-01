@@ -52,6 +52,7 @@ test "parts around every border of a piece come back" {
             let places: Vec<u64> = []
             for place in [0u64, 1, PIECE - 1, PIECE, PIECE + 1, 2 * PIECE - 1, 2 * PIECE, 2 * PIECE + 1] { if place <= len { places.push(place) } }
             for from in places {
+                assert read(reader, file, from, u64.MAX)? == plain.view_of()[from..]
                 for to in places {
                     if to < from { continue }
                     assert read(reader, file, from, to - from)? == plain.view_of()[from..to]
