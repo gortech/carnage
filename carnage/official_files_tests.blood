@@ -68,9 +68,9 @@ fn to_text(binary: [u8]) -> Vec<u8> {
     out.into_vec()
 }
 
-/// A text form without what a reader may ignore.
-fn bare(text: [u8]) -> str fails { std.Malformed } {
-    std.text.trim(std.text.replace(std.text.from_utf8_slice(text)?, "\r\n", "\n")).clone()
+/// A text form without the white space and the line ends that only a reader allows.
+fn strict(text: [u8]) -> Vec<u8> fails { std.Malformed } {
+    std.bytes.of_str("${std.text.trim(std.text.replace(std.text.from_utf8_slice(text)?, "\r\n", "\n"))}\n")
 }
 
 /// Decrypts what follows a header, and encrypts it again with the same key and nonce.
@@ -106,7 +106,7 @@ test "every official file that can be read is written again with the same bytes"
                     _ => ?,
                 }
                 texts += 1
-                if bare(to_text(file))? != bare(official.file)? { mistakes.push("$name: another text form") }
+                if to_text(file) != strict(official.file)? { mistakes.push("$name: another text form") }
             }
             let end = header_end(file)
             let head = file.view_of()[..end]
@@ -139,7 +139,6 @@ test "the text form has no white space that it does not need" {
         for len in 0..LINE_BYTES {
             let text = encrypt(some_bytes(len), to, .Text)?
             assert text == to_text(from_text(text)?)
-            assert text.view_of().ends_with("\n$END_LINE\n")
         }
     }
 }
@@ -185,7 +184,7 @@ test "a changed file is refused, or written again with the same bytes" (seed: u6
             if random.below(2) == 0 { text = changed(text, mut random) }
             if (try from_text(text)) is .Ok(binary) {
                 read_texts += 1
-                assert bare(to_text(binary))? == bare(text)?
+                assert to_text(binary) == strict(text)?
             }
             let head = changed(heads[random.below(heads.len())], mut random)
             if random.below(2) == 0 { head = changed(head, mut random) }
