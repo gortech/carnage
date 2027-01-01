@@ -18,7 +18,7 @@ jobs:
         with:
           persist-credentials: false
       # Installs the version that workspace.blood asks for.
-      - uses: anomalyco/blood/.github/actions/setup-blood@c3b7430d145ebedb7248e0b92a86780d14c8c211 # v0.0.28
+      - uses: anomalyco/blood/.github/actions/setup-blood@c28f09053cb2fdabfd3bd6ee6aa8222ad3614309 # v0.0.30
       - name: Install the original age
         run: |
           curl -fsSL -o age.tar.gz https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz

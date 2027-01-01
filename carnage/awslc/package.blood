@@ -35,17 +35,14 @@ Package {
                 sha256: "b9ff7f1cbf1bcceb60e4c78c48d214957379593a1989ffe4d21de87d210dc942"
             },
         ]
-        common: Link {
-            c_sources: ["shim.c"]
-            c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2"]
-            libs: ["anomaly_awslc_crypto"]
-        }
-        linux: Link {
-            libs: ["dl"]
-            ld_flags: ["-pthread"]
-        }
-        macos: Link {
-            ld_flags: ["-pthread"]
-        }
+        links: [
+            Link {
+                c_sources: ["shim.c"]
+                c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2"]
+                libs: ["anomaly_awslc_crypto"]
+            }
+            Link { target: "macos", ld_flags: ["-pthread"] }
+            Link { target: "linux", libs: ["dl"], ld_flags: ["-pthread"] }
+        ]
     }
 }
