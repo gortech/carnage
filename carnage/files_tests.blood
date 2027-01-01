@@ -349,13 +349,12 @@ fn ask_in_steps(file: [u8], step: u64, key: Identity) -> (Vec<Lock>, u64, Vec<u8
 /// A file with these entries, and the key that is in all of them.
 fn file_with(stanzas: Vec<Stanza>, file_key: [u8], plain: [u8]) -> Vec<u8> needs { Crypto } fails { Error } {
     let nonce: [u8; 16] = [3u8; 16]
-    let out = std.bytes.Bytes.new()
-    out.push_bytes(write_header(stanzas, file_key)?)
+    let key = payload_key(file_key, nonce)?
+    let out = write_header(stanzas, file_key)?
     out.push_bytes(nonce)
-    let encryptor = Encryptor { key: payload_key(file_key, nonce)?, count: std.cell.Cell.new(0), held: [], form: .Binary, text: TextWriter { held: [] }, failed: .None }
-    encryptor.push(plain, mut out)?
-    Encryptor.finish(move encryptor, mut out)?
-    out.into_vec()
+    // One piece, which is the last one.
+    out.push_bytes(seal_vec(key, piece_nonce(0, true), plain) catch { e => fail as_error(e) })
+    out
 }
 
 /// A decryptor that has read all of `file` and waits for a key.
@@ -399,6 +398,20 @@ test "every kind of lock is shown, in the order of the file" {
         assert (try d.unlock([Identity.new_post_quantum()?], mut out)) is .Err(Error.Unsupported)
         d.unlock([own], mut out)?
         assert d.locks() is .None
+        Decryptor.finish(move d, mut out)?
+        assert out.into_vec() == b"hello"
+    }
+}
+
+test "an entry with a wrong shape hides no locks, and another entry still opens the file" {
+    provide { Unaudited, std.sys.Random.Live } {
+        let own = Identity.new_x25519()?
+        let file_key: [u8; 16] = [7u8; 16]
+        let broken = Stanza { kind: "X25519", args: [], body: [] }
+        let d = waiting_for(file_with([wrap(own.recipient()?, file_key)?, broken], file_key, b"hello")?)?
+        assert d.locks() == Option<Vec<Lock>>.Some([Lock.X25519, Lock.X25519])
+        let out = std.bytes.Bytes.new()
+        d.unlock([own], mut out)?
         Decryptor.finish(move d, mut out)?
         assert out.into_vec() == b"hello"
     }
