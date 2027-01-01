@@ -113,16 +113,16 @@ fn by_age(folder: str, file: Vec<u8>, identity: str) -> Option<Vec<u8>> needs { 
     .Some(std.sys.Fs.read("$folder/plain")?)
 }
 
-fn by_carnage(file: Vec<u8>, identity: str) -> Option<Vec<u8>> needs { carnage.Crypto } {
-    try { carnage.decrypt(file, carnage.identities_in(identity)?)? }.ok()
+fn by_encage(file: Vec<u8>, identity: str) -> Option<Vec<u8>> needs { encage.Crypto } {
+    try { encage.decrypt(file, encage.identities_in(identity)?)? }.ok()
 }
 
 fn said(answer: Option<Vec<u8>>) -> str { if answer is .Some(_) { "opens" } else { "refuses" } }
 
 @tag("age")
-test "carnage is stricter than age when a passphrase is not alone" {
-    provide { std.sys.Host, carnage.awslc.Sys, carnage.awslc.Live } {
-        let temp = std.test.TempDir.with_prefix("carnage")?
+test "encage is stricter than age when a passphrase is not alone" {
+    provide { std.sys.Host, encage.awslc.Sys, encage.awslc.Live } {
+        let temp = std.test.TempDir.with_prefix("encage")?
         defer std.test.TempDir.close_quiet(move temp)
         let parts = Parts.read()?
         let own = parts.entry
@@ -132,30 +132,30 @@ test "carnage is stricter than age when a passphrase is not alone" {
         // The format forbids such a file, but age only notices when it is asked for the passphrase.
         for entries in ["$own$passphrase", "$passphrase$own"] {
             let file = parts.with(entries)?
-            assert by_age(temp.path(), file, parts.identity)? == .Some(carnage.decrypt(parts.with(own)?, carnage.identities_in(parts.identity)?)?)
-            assert (try carnage.decrypt(file, carnage.identities_in(parts.identity)?)) is .Err(carnage.Error.Header)
+            assert by_age(temp.path(), file, parts.identity)? == .Some(encage.decrypt(parts.with(own)?, encage.identities_in(parts.identity)?)?)
+            assert (try encage.decrypt(file, encage.identities_in(parts.identity)?)) is .Err(encage.Error.Header)
         }
     }
 }
 
 @tag("age")
 @timeout(ms: 120_000)
-test "carnage is stricter than age when a passphrase needs a lot of memory" {
-    provide { std.sys.Host, carnage.awslc.Sys, carnage.awslc.Live } {
-        let temp = std.test.TempDir.with_prefix("carnage")?
+test "encage is stricter than age when a passphrase needs a lot of memory" {
+    provide { std.sys.Host, encage.awslc.Sys, encage.awslc.Live } {
+        let temp = std.test.TempDir.with_prefix("encage")?
         defer std.test.TempDir.close_quiet(move temp)
-        let file = carnage.encrypt(b"hello", [carnage.Recipient.from_passphrase(PASSPHRASE)?.with_work(19)?])?
+        let file = encage.encrypt(b"hello", [encage.Recipient.from_passphrase(PASSPHRASE)?.with_work(19)?])?
         assert by_age(temp.path(), file, "")? == .Some(std.bytes.of_str("hello"))
-        assert (try carnage.decrypt(file, [carnage.Identity.from_passphrase(PASSPHRASE)?])) is .Err(carnage.Error.WorkFactor { asked: 19, limit: 18 })
-        assert carnage.decrypt(file, [carnage.Identity.from_passphrase(PASSPHRASE)?.with_limit(19)?])? == b"hello"
+        assert (try encage.decrypt(file, [encage.Identity.from_passphrase(PASSPHRASE)?])) is .Err(encage.Error.WorkFactor { asked: 19, limit: 18 })
+        assert encage.decrypt(file, [encage.Identity.from_passphrase(PASSPHRASE)?.with_limit(19)?])? == b"hello"
     }
 }
 
 @tag("age")
 @timeout(ms: 120_000)
-test "carnage and age give the same answer at every limit" {
-    provide { std.sys.Host, carnage.awslc.Sys, carnage.awslc.Live } {
-        let temp = std.test.TempDir.with_prefix("carnage")?
+test "encage and age give the same answer at every limit" {
+    provide { std.sys.Host, encage.awslc.Sys, encage.awslc.Live } {
+        let temp = std.test.TempDir.with_prefix("encage")?
         defer std.test.TempDir.close_quiet(move temp)
         let parts = Parts.read()?
         let cases = header_cases(parts)?
@@ -166,9 +166,9 @@ test "carnage and age give the same answer at every limit" {
         let mistakes: Vec<str> = []
         for case in cases {
             let theirs = by_age(temp.path(), case.file, parts.identity)?
-            let ours = by_carnage(case.file, parts.identity)
+            let ours = by_encage(case.file, parts.identity)
             if (theirs is .Some(_)) != case.opens || theirs != ours {
-                mistakes.push("${case.name}: age ${said(theirs)}, carnage ${said(ours)}")
+                mistakes.push("${case.name}: age ${said(theirs)}, encage ${said(ours)}")
             }
         }
         assert std.text.join(mistakes, "\n") == ""

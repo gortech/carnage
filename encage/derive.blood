@@ -1,4 +1,4 @@
-namespace carnage
+namespace encage
 
 priv const X_WING_LABEL: str = r"\.//^\"
 priv const HPKE_VERSION: str = "HPKE-v1"

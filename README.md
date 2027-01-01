@@ -3,7 +3,7 @@
 <h1>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
-    <img src="docs/assets/logo.svg" alt="carnage" width="370">
+    <img src="docs/assets/logo.svg" alt="encage" width="400">
   </picture>
 </h1>
 
@@ -11,7 +11,7 @@
 
 A library for [Blood](https://github.com/anomalyco/blood). It reads and writes the [age file format](https://c2sp.org/age).
 
-[![Tests](https://github.com/gortech/carnage/actions/workflows/tests.yml/badge.svg)](https://github.com/gortech/carnage/actions/workflows/tests.yml)
+[![Tests](https://github.com/gortech/encage/actions/workflows/tests.yml/badge.svg)](https://github.com/gortech/encage/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-dc1f3a)](LICENSE)
 
 [Get started](#get-started) · [Cryptography](#choose-the-cryptography) · [Keys](#keys) · [Large files](#large-files) · [Limits](#what-you-should-know)
@@ -43,8 +43,8 @@ Package {
     entry: "hello.main"
     caps: [.Random, .Stdio]
     deps: [
-        Dep { name: "carnage", source: .Git { url: "https://github.com/gortech/carnage", branch: "main", path: "carnage" }, caps: [.Random] }
-        Dep { name: "carnage.awslc", source: .Git { url: "https://github.com/gortech/carnage", branch: "main", path: "carnage/awslc" }, caps: [.Random], allow_ffi: true }
+        Dep { name: "encage", source: .Git { url: "https://github.com/gortech/encage", branch: "main", path: "encage" }, caps: [.Random] }
+        Dep { name: "encage.awslc", source: .Git { url: "https://github.com/gortech/encage", branch: "main", path: "encage/awslc" }, caps: [.Random], allow_ffi: true }
     ]
 }
 ```
@@ -54,11 +54,11 @@ Put this into `main.blood`:
 ```rust
 namespace hello
 
-fn main() fails { carnage.Error, std.sys.IoError } {
-    provide { std.sys.Host, carnage.awslc.Sys, carnage.awslc.Live } {
-        let key = carnage.Identity.new_post_quantum()?
-        let file = carnage.encrypt(b"Hello from Blood\n", [key.recipient()?])?
-        std.sys.Stdio.write_out(carnage.decrypt(file, [key])?)?
+fn main() fails { encage.Error, std.sys.IoError } {
+    provide { std.sys.Host, encage.awslc.Sys, encage.awslc.Live } {
+        let key = encage.Identity.new_post_quantum()?
+        let file = encage.encrypt(b"Hello from Blood\n", [key.recipient()?])?
+        std.sys.Stdio.write_out(encage.decrypt(file, [key])?)?
     }
 }
 ```
@@ -71,25 +71,25 @@ The library never chooses for you. Your program installs one of these:
 
 | Install | What it is | X25519 keys and passphrases | Post-quantum keys |
 |---|---|---|---|
-| `carnage.awslc.Sys, carnage.awslc.Live` | [AWS-LC](https://github.com/aws/aws-lc), Amazon's C library | yes | yes |
-| `carnage.Unaudited` | Blood's own, without any C code | yes | no, they fail with `Unsupported` |
+| `encage.awslc.Sys, encage.awslc.Live` | [AWS-LC](https://github.com/aws/aws-lc), Amazon's C library | yes | yes |
+| `encage.Unaudited` | Blood's own, without any C code | yes | no, they fail with `Unsupported` |
 
-Without `carnage.awslc` in your `package.blood`, no C code gets into your program.
+Without `encage.awslc` in your `package.blood`, no C code gets into your program.
 
 ## Keys
 
 | To encrypt for | Use |
 |---|---|
-| A public key, `age1…` or `age1pq1…` | `carnage.Recipient.parse(text)` |
+| A public key, `age1…` or `age1pq1…` | `encage.Recipient.parse(text)` |
 | Your own key | `key.recipient()` |
-| Everybody who knows a passphrase | `carnage.Recipient.from_passphrase(text)`, as the only recipient |
+| Everybody who knows a passphrase | `encage.Recipient.from_passphrase(text)`, as the only recipient |
 
 | To decrypt with | Use |
 |---|---|
-| A new key | `carnage.Identity.new_post_quantum()` or `carnage.Identity.new_x25519()`. Save what `key.reveal()` gives. |
-| A secret key, `AGE-SECRET-KEY-…` | `carnage.Identity.parse(text)` |
-| A key file from `age-keygen` | `carnage.identities_in(text)` |
-| A passphrase | `carnage.Identity.from_passphrase(text)` |
+| A new key | `encage.Identity.new_post_quantum()` or `encage.Identity.new_x25519()`. Save what `key.reveal()` gives. |
+| A secret key, `AGE-SECRET-KEY-…` | `encage.Identity.parse(text)` |
+| A key file from `age-keygen` | `encage.identities_in(text)` |
+| A passphrase | `encage.Identity.from_passphrase(text)` |
 
 To open a file for a post-quantum key, age needs version 1.3. One file cannot be for both kinds of keys, because the older
 kind would undo the protection.
@@ -148,7 +148,7 @@ acceptance/outside.sh        # the last commit, as your program would install it
 
 ## Bugs and ideas
 
-Bug reports and ideas are welcome: [open an issue](https://github.com/gortech/carnage/issues). Pull requests are not accepted.
+Bug reports and ideas are welcome: [open an issue](https://github.com/gortech/encage/issues). Pull requests are not accepted.
 
 ## License
 

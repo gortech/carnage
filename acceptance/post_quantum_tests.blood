@@ -5,40 +5,40 @@ const SECRET: str = "AGE-SECRET-KEY-PQ-19DR434JFJH62GMYWD0AWM9F330GD9LD545AELCD6
 const PUBLIC: str = "age1pq1evm4cwmks3ll0v4hmnzcuuzlq89nkfrq8a4fsenahvmf0gpysu7phzu5vwmx9n26rfulkwjsdgp2f8lje7nmdsr0su6fgpsg0fn8wu520xnskwnv7hz3u53eu0jcjepm9u03qalvjfhwywgrap5c4yhmghfft3lr33fnd52evm789d5szqvce8g0k6cug7wpf7gzlh3h4u9vs7au5juasmyqvwg9wzsx5vsz5twmv2hkwyj9g9tz0awrqkj74z8ngzwkc3sl999e4famrvndtzq6yfus9f6ck9j9evstp3uxgt3z4vuacget5jpzh3u9vm09ttd2lzcupj6dejnv7uyn2peeqam29xwdwy7v3syrjcp8wt9fv74rmgcvxcawsx3yxu4r0dx7ej086g3txvzkmru4vrhg5r0fcrkewj0g057qg8euvj7k33wv5dly6x3758rgjeqhjkdpf69td9zxssl36zunawu5t6smjwa7savzwgjhrgky5856gqznqylpf84wnzq9hyca6lnusl9n5wqr8zp6t3prnekqlgap2evqddfncdqr6c66qg67cqsvx906wp0549dvhw66u4npq99edmqjqq28z2xv72z7e5vk8j960ed6gm4zs2k5yw7gqupptfc2d2mpqj0mqkdn64z4kdugy2gtzg98yqv7593vl3nr0xs3rlpn9pdgkmwswz8sgq52t5y8m0f26d8ez8jxzqucujram26a6fyeunx4pfec2930u382k379skcx3a3kqrgcfqh6wj0cahp0da5ed74v9cyntggf7k94qsjjzmxfxx725hq82vh7zvhma6m4kaq5xg7tn8s9ctvzwehzeungulft7ncg2zew49s8xzyvl2afwwngdgsm2ylws58hn9nwle7q8afgg002qenqwrc5p9e579thxs6ehgvqc0y4g6yprnpv84pjtc6xrldhgxnljqv06d7x5wze6jqexqf2tp5s49mds9fg5dnu5y959pa946ck2ajczzyrk5v33h2mmhd3sfy9r8ktg63yvzc73vdujswvsra9y5qjxfwx4y2quy9m0d66ycl9cdy47ap8vztkfvkqch9vqswcqt93dvu7jazrv4sg87gv9fyyt9tdhpq55463yz2464s8yuxftw8plv5ra6v3sedn8ssgvt7dzh9ypy7tnfca905fmy42v2hp0p3qhsavwx5mzscenfqczjjfye74u5re72nle0wzrxwv4wh69t4xqzcwjzrw7zj2ntyqhlwgpqgd3xvpjk2a5ev9mvc4yj77rpx3apm9dcyr23apdytrznw7vj4s6p802q2trmn43845n59zt05nj724vwut7n9qrlzkn4mjym3ujyzyaysnqyfc9ngf9874qq8j889swwe0a9nsd8rytj5vpgv2fyvrutq99jqt5sqm4wygfsc57968qrzd4s4yfwq4qlk7kxma2keh50pcevdvt372zsxvzzcvwu3ycffzkpgm0m6eve09zm58fy5ypz4a79fzpddydd6k2p4zyj2em4gka9wz40amxcvnqsnqnw2sq6g093ftv52yfv2s2h49yy8zm9qsjv63svvugveypxf6msmktguaywzynswrw79awryyx9yll6thc8r20h8m9cyqgv9psasau5rtqseuzq03wvme2ku27z9ff6n0ch5fc76kewmhfs2g67me78ylapmnaz7vk99dyppuxwuf2qzdkx6nq5c6hg8c9wjhkuanyd9ytte2xw4tz99mt3jhurqzcydhnt52qhrzkttmkwxqn9k49fr3qdctyqykxee3x3fp6gy95v6h7mqw35l9jwq5v5c3zm0xnp5tw3f7yk6czpcq7m75g5mkzyrddv9kxn583vf940dnrmzhzq0kj9rrr4lqnuawfydvt3f0l8qjzvg5ec0q"
 
 test "a post-quantum key gives the public key that age-keygen gives" {
-    provide { carnage.awslc.Sys, carnage.awslc.Live } {
-        assert carnage.Identity.parse(SECRET)?.recipient()?.to_text()? == PUBLIC
-        assert carnage.Recipient.parse(PUBLIC)?.to_text()? == PUBLIC
+    provide { encage.awslc.Sys, encage.awslc.Live } {
+        assert encage.Identity.parse(SECRET)?.recipient()?.to_text()? == PUBLIC
+        assert encage.Recipient.parse(PUBLIC)?.to_text()? == PUBLIC
     }
 }
 
 test "a post-quantum file needs ML-KEM only from the one who has such a key" {
-    let keys = carnage.identities_in(SECRET)?
-    let file = provide { std.sys.Host, carnage.awslc.Sys, carnage.awslc.Live } { carnage.encrypt(b"hello", [carnage.Recipient.parse(PUBLIC)?])? }
-    provide { std.sys.Host, carnage.Unaudited } {
-        assert (try carnage.decrypt(file, move keys)) is .Err(carnage.Error.Unsupported)
-        assert (try carnage.decrypt(file, [carnage.Identity.new_x25519()?])) is .Err(carnage.Error.NoMatch)
+    let keys = encage.identities_in(SECRET)?
+    let file = provide { std.sys.Host, encage.awslc.Sys, encage.awslc.Live } { encage.encrypt(b"hello", [encage.Recipient.parse(PUBLIC)?])? }
+    provide { std.sys.Host, encage.Unaudited } {
+        assert (try encage.decrypt(file, move keys)) is .Err(encage.Error.Unsupported)
+        assert (try encage.decrypt(file, [encage.Identity.new_x25519()?])) is .Err(encage.Error.NoMatch)
     }
-    provide { std.sys.Host, carnage.awslc.Sys, carnage.awslc.Live } {
-        assert carnage.decrypt(file, carnage.identities_in(SECRET)?)? == b"hello"
-        assert (try carnage.decrypt(file, [carnage.Identity.new_post_quantum()?])) is .Err(carnage.Error.NoMatch)
-        assert (try carnage.decrypt(file, [carnage.Identity.new_x25519()?])) is .Err(carnage.Error.NoMatch)
+    provide { std.sys.Host, encage.awslc.Sys, encage.awslc.Live } {
+        assert encage.decrypt(file, encage.identities_in(SECRET)?)? == b"hello"
+        assert (try encage.decrypt(file, [encage.Identity.new_post_quantum()?])) is .Err(encage.Error.NoMatch)
+        assert (try encage.decrypt(file, [encage.Identity.new_x25519()?])) is .Err(encage.Error.NoMatch)
     }
 }
 
 test "a post-quantum key whose X25519 half belongs to nobody is refused" {
-    provide { std.sys.Host, carnage.awslc.Sys, carnage.awslc.Live } {
+    provide { std.sys.Host, encage.awslc.Sys, encage.awslc.Live } {
         // 1,216 bytes of zeros, and their checksum.
         let zeros = std.text.from_utf8(Vec.filled(1_946, 'q'))?
-        let key = carnage.Recipient.parse("age1pq1${zeros}tn9x8d")?
-        assert (try carnage.encrypt(b"hello", [key])) is .Err(carnage.Error.BadKey)
+        let key = encage.Recipient.parse("age1pq1${zeros}tn9x8d")?
+        assert (try encage.encrypt(b"hello", [key])) is .Err(encage.Error.BadKey)
     }
 }
 
 test "no two post-quantum files share what they send to the key's owner" {
-    provide { std.sys.Host, carnage.awslc.Sys, carnage.awslc.Live } {
-        let to = carnage.Recipient.parse(PUBLIC)?
-        let one = carnage.encrypt(b"", [to.clone()])?
-        let other = carnage.encrypt(b"", [to])?
+    provide { std.sys.Host, encage.awslc.Sys, encage.awslc.Live } {
+        let to = encage.Recipient.parse(PUBLIC)?
+        let one = encage.encrypt(b"", [to.clone()])?
+        let other = encage.encrypt(b"", [to])?
         // The ciphertext of ML-KEM and the public key of X25519 stand at the start and the end of this line.
         let line = one.view_of()[..1_600].find_byte(24, 1_600, '\n')
         assert one.view_of()[40..80] != other.view_of()[40..80]

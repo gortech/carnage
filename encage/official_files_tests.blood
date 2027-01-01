@@ -1,4 +1,4 @@
-namespace carnage
+namespace encage
 
 // There is only one way to write a header, the contents and, apart from white space and line ends, the
 // text form. So whatever the library accepts, it must write back with the same bytes.
@@ -173,7 +173,7 @@ fn changed(bytes: [u8], mut random: std.rand.Rng) -> Vec<u8> {
     out
 }
 
-/// Seeds 0 to 7 run every time. `blood test carnage/official_files_tests.blood --release --seeds 8:1000`
+/// Seeds 0 to 7 run every time. `blood test encage/official_files_tests.blood --release --seeds 8:1000`
 /// tries others.
 test "a changed file is refused, or written again with the same bytes" (seed: u64) {
     provide { std.sys.Host, Unaudited } {

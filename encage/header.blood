@@ -1,4 +1,4 @@
-namespace carnage
+namespace encage
 
 priv const VERSION_LINE: str = "age-encryption.org/v1"
 priv const COLUMNS: u64 = 64

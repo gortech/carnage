@@ -1,4 +1,4 @@
 Workspace {
-    members: ["carnage", "carnage/awslc", "acceptance", "examples/file"]
+    members: ["encage", "encage/awslc", "acceptance", "examples/file"]
     toolchain: "0.0.30"
 }

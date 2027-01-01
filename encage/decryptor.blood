@@ -1,4 +1,4 @@
-namespace carnage
+namespace encage
 
 /// A longer header is refused, so that a file cannot fill the memory. The original age has the same limit.
 pub const MAX_HEADER: u64 = 2_097_152

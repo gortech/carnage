@@ -1,4 +1,4 @@
-namespace carnage
+namespace encage
 
 @derive(Copy, Eq, Show)
 priv enum Kind {

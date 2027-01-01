@@ -1,4 +1,4 @@
-namespace carnage
+namespace encage
 
 /// What sealing adds to the length.
 priv const TAG: u64 = 16
@@ -18,7 +18,7 @@ pub enum Crypto.Error {
 }
 
 /// The cryptography that everything here is built from. It has no default: a program installs
-/// [[Unaudited]], or `carnage.awslc.Live` from its own package.
+/// [[Unaudited]], or `encage.awslc.Live` from its own package.
 pub shareable service Crypto {
     fn x25519(secret: [u8; 32], public: [u8; 32]) -> [u8; 32] fails { Crypto.Error }
     fn hmac_sha256(key: [u8], data: [u8]) -> [u8; 32] fails { Crypto.Error }

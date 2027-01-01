@@ -1,4 +1,4 @@
-namespace carnage
+namespace encage
 
 priv const BEGIN_LINE: str = "-----BEGIN AGE ENCRYPTED FILE-----"
 priv const END_LINE: str = "-----END AGE ENCRYPTED FILE-----"

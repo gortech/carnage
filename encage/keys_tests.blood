@@ -1,4 +1,4 @@
-namespace carnage
+namespace encage
 
 // The examples in the format's description.
 const SECRET: str = "AGE-SECRET-KEY-1GFPYYSJZGFPYYSJZGFPYYSJZGFPYYSJZGFPYYSJZGFPYYSJZGFPQ4EGAEX"

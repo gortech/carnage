@@ -1,4 +1,4 @@
-namespace carnage
+namespace encage
 
 fn some_bytes(len: u64) -> Vec<u8> {
     let out: Vec<u8> = Vec.with_capacity(len)
