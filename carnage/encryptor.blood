@@ -12,11 +12,13 @@ pub enum Form {
 }
 
 /// Encrypts a file piece by piece. Every call adds what is ready to `out`, which the caller writes and
-/// clears as it likes. Without [[Encryptor.finish]] the file is cut off, and nobody can read its end.
-pub struct Encryptor {
-    priv key: [u8; 32]
-    /// A Cell cannot be cloned, so an encryptor cannot either. Two copies would use the same nonces.
-    priv count: std.cell.Cell<u64>
+/// clears as it likes.
+///
+/// End it with [[Encryptor.finish]], or with [[Encryptor.cancel]] if the program gives up. Blood refuses
+/// a program that forgets both. It also refuses a copy, because two copies would use the same nonces.
+pub linear struct Encryptor {
+    priv key: std.crypto.Secret<HeldKey>
+    priv count: u64
     /// The start of the next piece. A full one waits here, because the last piece is sealed differently.
     priv held: Vec<u8>
     priv form: Form
@@ -36,7 +38,7 @@ pub fn Encryptor.start(recipients: [Recipient], form: Form, mut out: std.bytes.B
     let nonce = random(FILE_NONCE)?
     let key = payload_key(file_key, nonce[..FILE_NONCE])?
     head.push_bytes(nonce[..FILE_NONCE])
-    let encryptor = Encryptor { key, count: std.cell.Cell.new(0), held: [], form, text: TextWriter { held: [] }, failed: .None }
+    let encryptor = Encryptor { key: hold(mut key), count: 0, held: [], form, text: TextWriter { held: [] }, failed: .None }
     if form is .Text { out.push_str("$BEGIN_LINE\n") }
     encryptor.write(head, mut out)
     encryptor
@@ -59,17 +61,17 @@ priv fn Encryptor.write(mut e: Encryptor, bytes: [u8], mut out: std.bytes.Bytes)
 }
 
 priv fn Encryptor.seal(mut e: Encryptor, plain: [u8], last: bool, mut out: std.bytes.Bytes) needs { Crypto } fails { Error } {
-    let sealed = seal_vec(e.key, piece_nonce(e.count.get(), last), plain) catch { cause => fail as_error(cause) }
-    e.count.set(e.count.get() + 1)
+    let sealed = std.crypto.Secret.with_secret(e.key, { key => seal_vec(key.bytes, piece_nonce(e.count, last), plain) catch { cause => fail as_error(cause) } })
+    e.count += 1
     e.write(sealed, mut out)
 }
 
-/// Encrypts the next bytes of the file. After a failure, every later call fails in the same way.
+/// Encrypts the next bytes of the file. After a failure, every later `push` and `finish` fails in the same way.
 pub fn Encryptor.push(mut e: Encryptor, plain: [u8], mut out: std.bytes.Bytes) needs { Crypto } fails { Error } {
     if e.failed is .Some(cause) { fail cause }
     e.take(plain, mut out) catch {
         cause => {
-            std.mem.volatile_zero(mut e.key)
+            std.crypto.Secret.zeroize(mut e.key)
             e.failed = .Some(cause)
             fail cause
         }
@@ -94,9 +96,16 @@ priv fn Encryptor.take(mut e: Encryptor, plain: [u8], mut out: std.bytes.Bytes) 
     }
 }
 
-/// Encrypts what is left and ends the file.
+/// Gives up and wipes the key. What was already added to `out` is a file without its end, which the
+/// program must remove itself.
+pub fn Encryptor.cancel(move e: Encryptor) {
+    let Encryptor { key, .. } = move e
+    std.crypto.Secret.wipe(move key)
+}
+
+/// Encrypts what is left, ends the file and wipes the key. Nothing is left to cancel, also after a failure.
 pub fn Encryptor.finish(move e: Encryptor, mut out: std.bytes.Bytes) needs { Crypto } fails { Error } {
-    defer std.mem.volatile_zero(mut e.key)
+    defer Encryptor.cancel(move e)
     if e.failed is .Some(cause) { fail cause }
     let rest = std.mem.take(mut e.held)
     e.seal(rest, true, mut out)?
@@ -107,7 +116,10 @@ pub fn Encryptor.finish(move e: Encryptor, mut out: std.bytes.Bytes) needs { Cry
 pub fn encrypt(plain: [u8], recipients: [Recipient], form: Form = .Binary) -> Vec<u8> needs { Crypto, std.sys.Random } fails { Error } {
     let out = std.bytes.Bytes.new()
     let encryptor = Encryptor.start(recipients, form, mut out)?
-    encryptor.push(plain, mut out)?
+    {
+        errdefer Encryptor.cancel(move encryptor)
+        encryptor.push(plain, mut out)?
+    }
     Encryptor.finish(move encryptor, mut out)?
     out.into_vec()
 }

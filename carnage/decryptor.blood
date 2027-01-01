@@ -30,7 +30,10 @@ priv struct Waiting {
 ///
 /// Those bytes are what the sender wrote, but only [[Decryptor.finish]] tells whether the file is
 /// complete. When it or any other call fails, discard everything that came before.
-pub struct Decryptor {
+///
+/// End it with [[Decryptor.finish]], or with [[Decryptor.cancel]] if the program gives up. Blood refuses
+/// a program that forgets both.
+pub linear struct Decryptor {
     /// None if the program wants to see the locks first.
     priv identities: Option<Vec<Identity>>
     priv waiting: Option<Waiting>
@@ -41,8 +44,8 @@ pub struct Decryptor {
     priv held: Vec<u8>
     /// Where the current line of the header starts in `held`.
     priv line: u64
-    priv file_key: [u8; 16]
-    priv key: [u8; 32]
+    /// The key of the file until its nonce has come, and then the key of its contents.
+    priv key: std.crypto.Secret<HeldKey>
     priv count: u64
     priv failed: Option<Error>
 }
@@ -56,7 +59,7 @@ pub fn Decryptor.start(move identities: Vec<Identity>) -> Decryptor { new_decryp
 pub fn Decryptor.start_without_keys() -> Decryptor { new_decryptor(.None) }
 
 priv fn new_decryptor(move identities: Option<Vec<Identity>>) -> Decryptor {
-    Decryptor { identities, waiting: .None, place: .Start, form: .Binary, text: TextReader {}, held: [], line: 0, file_key: [0u8; 16], key: [0u8; 32], count: 0, failed: .None }
+    Decryptor { identities, waiting: .None, place: .Start, form: .Binary, text: TextReader {}, held: [], line: 0, key: std.crypto.Secret.new(HeldKey { bytes: [0u8; 32] }), count: 0, failed: .None }
 }
 
 /// What opens the file, while it waits for a key, and otherwise nothing. Any one of the locks is enough.
@@ -83,7 +86,8 @@ pub fn Decryptor.unlock(mut d: Decryptor, identities: [Identity], mut out: std.b
     }
 }
 
-/// Decrypts the next bytes of the file. After a failure, every later call fails in the same way.
+/// Decrypts the next bytes of the file. After a failure, every later `push`, `unlock` and `finish` fails in
+/// the same way.
 pub fn Decryptor.push(mut d: Decryptor, bytes: [u8], mut out: std.bytes.Bytes) needs { Crypto } fails { Error } {
     if d.failed is .Some(e) { fail e }
     d.take(bytes, mut out) catch {
@@ -95,16 +99,22 @@ pub fn Decryptor.push(mut d: Decryptor, bytes: [u8], mut out: std.bytes.Bytes) n
 }
 
 priv fn Decryptor.stop(mut d: Decryptor, cause: Error) {
-    std.mem.volatile_zero(mut d.file_key)
-    std.mem.volatile_zero(mut d.key)
+    std.crypto.Secret.zeroize(mut d.key)
     d.waiting = .None
     d.failed = .Some(cause)
 }
 
-/// Ends the file, and fails if something is missing.
+/// Gives up and wipes the key that was calculated for this file, at any point and also after a failure.
+/// Discard what was already decrypted, because nobody has checked that the file is complete.
+pub fn Decryptor.cancel(move d: Decryptor) {
+    let Decryptor { key, .. } = move d
+    std.crypto.Secret.wipe(move key)
+}
+
+/// Ends the file and wipes the key, and fails if something is missing. Nothing is left to cancel, also
+/// after a failure.
 pub fn Decryptor.finish(move d: Decryptor, mut out: std.bytes.Bytes) needs { Crypto } fails { Error } {
-    defer std.mem.volatile_zero(mut d.file_key)
-    defer std.mem.volatile_zero(mut d.key)
+    defer Decryptor.cancel(move d)
     if d.failed is .Some(e) { fail e }
     if d.form is .Text && !(d.place is .Locked) {
         let binary = std.bytes.Bytes.new()
@@ -179,8 +189,8 @@ priv fn Decryptor.take_binary(mut d: Decryptor, bytes: [u8], mut out: std.bytes.
                 d.held.push_bytes(bytes[at..end])
                 at = end
                 if d.held.len() == FILE_NONCE {
-                    d.key = payload_key(d.file_key, d.held)?
-                    std.mem.volatile_zero(mut d.file_key)
+                    let key = std.crypto.Secret.with_secret(d.key, { file_key => payload_key(file_key.bytes[..FILE_KEY_LEN], d.held)? })
+                    replace_key(mut d.key, mut key)
                     d.held.clear()
                     d.place = .Pieces
                 }
@@ -208,7 +218,8 @@ priv fn Decryptor.open_header(mut d: Decryptor) needs { Crypto } fails { Error }
     let bytes = std.mem.take(mut d.held)
     let header = parse_header(bytes)?
     if d.identities is .Some(identities) {
-        d.file_key = open_file_key(header, bytes, identities)?
+        let file_key = open_file_key(header, bytes, identities)?
+        replace_key(mut d.key, mut file_key)
         d.identities = .None
         d.place = .Nonce
         return
@@ -221,7 +232,8 @@ priv fn Decryptor.open_header(mut d: Decryptor) needs { Crypto } fails { Error }
 priv fn Decryptor.open_waiting(mut d: Decryptor, identities: [Identity], mut out: std.bytes.Bytes) needs { Crypto } fails { Error } {
     if d.place is .Start || d.place is .Header { fail Error.Header }
     let .Some(waiting) = d.waiting else { return }
-    d.file_key = open_file_key(waiting.header, waiting.bytes, identities)?
+    let file_key = open_file_key(waiting.header, waiting.bytes, identities)?
+    replace_key(mut d.key, mut file_key)
     d.waiting = .None
     d.place = .Nonce
     let rest = std.mem.take(mut d.held)
@@ -247,15 +259,11 @@ priv fn Decryptor.open_full(mut d: Decryptor, sealed: [u8], mut out: std.bytes.B
 priv fn Decryptor.unseal(mut d: Decryptor, sealed: [u8], last: bool, mut out: std.bytes.Bytes) -> bool needs { Crypto } fails { Error } {
     let start = out.len()
     out.resize(start + sealed.len() - TAG, 0)
-    Crypto.unseal(d.key, piece_nonce(d.count, last), sealed, mut out.slice_mut(start, out.len())) catch {
-        Crypto.Error.BadTag => {
-            out.truncate(start)
-            return false
-        }
-        e => {
-            out.truncate(start)
-            fail as_error(e)
-        }
+    let opened = std.crypto.Secret.with_secret(d.key, { key => try Crypto.unseal(key.bytes, piece_nonce(d.count, last), sealed, mut out.slice_mut(start, out.len())) })
+    if opened is .Err(cause) {
+        out.truncate(start)
+        if cause is .BadTag { return false }
+        fail as_error(cause)
     }
     d.count += 1
     true
@@ -265,7 +273,10 @@ priv fn Decryptor.unseal(mut d: Decryptor, sealed: [u8], last: bool, mut out: st
 pub fn decrypt(file: [u8], move identities: Vec<Identity>) -> Vec<u8> needs { Crypto } fails { Error } {
     let out = std.bytes.Bytes.new()
     let decryptor = Decryptor.start(move identities)
-    decryptor.push(file, mut out)?
+    {
+        errdefer Decryptor.cancel(move decryptor)
+        decryptor.push(file, mut out)?
+    }
     Decryptor.finish(move decryptor, mut out)?
     out.into_vec()
 }

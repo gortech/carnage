@@ -6,17 +6,22 @@ fn some_bytes(len: u64) -> Vec<u8> {
     out
 }
 
+fn is_wiped(key: std.crypto.Secret<HeldKey>) -> bool { std.crypto.Secret.with_secret(key, { held => held.bytes == [0u8; 32] }) }
+
 /// Decrypts in steps, and gives the failure and everything that came out before it.
 fn open_in_steps(file: [u8], step: u64, move identities: Vec<Identity>) -> (Option<Error>, Vec<u8>) needs { Crypto } {
     let out = std.bytes.Bytes.new()
     let failure = try {
         let d = Decryptor.start(move identities)
-        let at: u64 = 0
-        while at < file.len() {
-            let end = std.num.min(at + step, file.len())
-            d.push(file[at..end], mut out)?
-            assert d.held.len() < SEALED_PIECE
-            at = end
+        {
+            errdefer Decryptor.cancel(move d)
+            let at: u64 = 0
+            while at < file.len() {
+                let end = std.num.min(at + step, file.len())
+                d.push(file[at..end], mut out)?
+                assert d.held.len() < SEALED_PIECE
+                at = end
+            }
         }
         Decryptor.finish(move d, mut out)?
         Option<Error>.None
@@ -50,12 +55,15 @@ test "a file encrypted in small steps is one that opens" {
         for step in [1u64, 1_000, PIECE] {
             let out = std.bytes.Bytes.new()
             let e = Encryptor.start([key.recipient()?], .Binary, mut out)?
-            let at: u64 = 0
-            while at < plain.len() {
-                let end = std.num.min(at + step, plain.len())
-                e.push(plain.view_of()[at..end], mut out)?
-                assert e.held.len() <= PIECE
-                at = end
+            {
+                errdefer Encryptor.cancel(move e)
+                let at: u64 = 0
+                while at < plain.len() {
+                    let end = std.num.min(at + step, plain.len())
+                    e.push(plain.view_of()[at..end], mut out)?
+                    assert e.held.len() <= PIECE
+                    at = end
+                }
             }
             Encryptor.finish(move e, mut out)?
             assert decrypt(out, [Identity.parse(key.reveal()?)?])? == plain
@@ -94,9 +102,14 @@ test "after a failure every call fails, and gives nothing more" {
         let file = encrypt(some_bytes(PIECE), [key.recipient()?])?
         let out = std.bytes.Bytes.new()
         let d = Decryptor.start([Identity.parse(key.reveal()?)?])
-        // A full last piece leaves nothing behind that could make the later calls fail by itself.
-        d.push(file, mut out)?
+        {
+            errdefer Decryptor.cancel(move d)
+            // A full last piece leaves nothing behind that could make the later calls fail by itself.
+            d.push(file, mut out)?
+        }
+        assert !is_wiped(d.key)
         assert (try d.push(b"x", mut out)) is .Err(Error.Payload)
+        assert is_wiped(d.key)
         assert (try d.push(b"", mut out)) is .Err(Error.Payload)
         assert (try Decryptor.finish(move d, mut out)) is .Err(Error.Payload)
         assert out.len() == PIECE
@@ -106,6 +119,7 @@ test "after a failure every call fails, and gives nothing more" {
 test "a header without an end does not fill the memory" {
     provide { Unaudited } {
         let d = Decryptor.start([])
+        defer Decryptor.cancel(move d)
         let out = std.bytes.Bytes.new()
         let line: Vec<u8> = Vec.filled(1_000_000, 'x')
         d.push(b"age-encryption.org/v1\n-> ", mut out)?
@@ -124,7 +138,7 @@ test "a header without an end does not fill the memory" {
 fn started(recipients: [Recipient]) -> Vec<u8> needs { Crypto, std.sys.Random } fails { Error } {
     let out = std.bytes.Bytes.new()
     errdefer assert out.is_empty()
-    let _ = Encryptor.start(recipients, .Text, mut out)?
+    Encryptor.cancel(Encryptor.start(recipients, .Text, mut out)?)
     out.into_vec()
 }
 
@@ -210,7 +224,10 @@ test "every kind of white space may surround the text form, also when it arrives
         let file = std.bytes.of_str("\u{b}\n$text\u{a0}\u{3000}")
         let d = Decryptor.start([key.clone()])
         let out = std.bytes.Bytes.new()
-        for c in file { d.push([c], mut out)? }
+        {
+            errdefer Decryptor.cancel(move d)
+            for c in file { d.push([c], mut out)? }
+        }
         Decryptor.finish(move d, mut out)?
         assert out.into_vec() == b"hello"
         assert (try decrypt(file.view_of()[..file.len() - 1], [key])) is .Err(Error.Armor)
@@ -220,6 +237,7 @@ test "every kind of white space may surround the text form, also when it arrives
 test "a line of the text form that never ends does not fill the memory" {
     provide { Unaudited } {
         let decryptor = Decryptor.start([])
+        defer Decryptor.cancel(move decryptor)
         let out = std.bytes.Bytes.new()
         let line: Vec<u8> = Vec.filled(MAX_BLANK, 'x')
         decryptor.push(line, mut out)?
@@ -260,7 +278,9 @@ test "after a failure, no file can leave out a piece" {
             let encryptor = Encryptor.start([to], .Binary, mut out)?
             let written = out.len()
             let plain = some_bytes(2 * PIECE)
+            assert !is_wiped(encryptor.key)
             assert (try encryptor.push(plain, mut out)) is .Err(Error.Crypto)
+            assert is_wiped(encryptor.key)
             assert (try encryptor.push(plain, mut out)) is .Err(Error.Crypto)
             assert (try Encryptor.finish(move encryptor, mut out)) is .Err(Error.Crypto)
             assert out.len() == written
@@ -332,15 +352,18 @@ fn ask_in_steps(file: [u8], step: u64, key: Identity) -> (Vec<Lock>, u64, Vec<u8
     let out = std.bytes.Bytes.new()
     let d = Decryptor.start_without_keys()
     let (seen, before): (Vec<Lock>, u64) = ([], 0)
-    let at: u64 = 0
-    while at < file.len() {
-        let end = std.num.min(at + step, file.len())
-        d.push(file[at..end], mut out)?
-        at = end
-        let .Some(locks) = d.locks() else { continue }
-        seen = locks
-        before = at
-        d.unlock([key.clone()], mut out)?
+    {
+        errdefer Decryptor.cancel(move d)
+        let at: u64 = 0
+        while at < file.len() {
+            let end = std.num.min(at + step, file.len())
+            d.push(file[at..end], mut out)?
+            at = end
+            let .Some(locks) = d.locks() else { continue }
+            seen = locks
+            before = at
+            d.unlock([key.clone()], mut out)?
+        }
     }
     Decryptor.finish(move d, mut out)?
     (seen, before, out.into_vec())
@@ -360,9 +383,15 @@ fn file_with(stanzas: Vec<Stanza>, file_key: [u8], plain: [u8]) -> Vec<u8> needs
 /// A decryptor that has read all of `file` and waits for a key.
 fn waiting_for(file: [u8]) -> Decryptor needs { Crypto } fails { Error } {
     let d = Decryptor.start_without_keys()
+    errdefer Decryptor.cancel(move d)
     let out = std.bytes.Bytes.new()
     d.push(file, mut out)?
     d
+}
+
+/// Why no decryptor can wait for a key of `file`, or None if it can.
+fn refusal(file: [u8]) -> Option<Error> needs { Crypto } {
+    (try { Decryptor.cancel(waiting_for(file)?) }).err()
 }
 
 test "a file shows its locks after the header, and opens when the key comes later" {
@@ -394,9 +423,12 @@ test "every kind of lock is shown, in the order of the file" {
         let d = waiting_for(file)?
         assert d.locks() == Option<Vec<Lock>>.Some([Lock.Other { kind: "ssh-ed25519" }, Lock.PostQuantum, Lock.X25519])
         let out = std.bytes.Bytes.new()
-        // This cryptography cannot use the first key, but another one may still come.
-        assert (try d.unlock([Identity.new_post_quantum()?], mut out)) is .Err(Error.Unsupported)
-        d.unlock([own], mut out)?
+        {
+            errdefer Decryptor.cancel(move d)
+            // This cryptography cannot use the first key, but another one may still come.
+            assert (try d.unlock([Identity.new_post_quantum()?], mut out)) is .Err(Error.Unsupported)
+            d.unlock([own], mut out)?
+        }
         assert d.locks() is .None
         Decryptor.finish(move d, mut out)?
         assert out.into_vec() == b"hello"
@@ -411,7 +443,10 @@ test "an entry with a wrong shape hides no locks, and another entry still opens 
         let d = waiting_for(file_with([wrap(own.recipient()?, file_key)?, broken], file_key, b"hello")?)?
         assert d.locks() == Option<Vec<Lock>>.Some([Lock.X25519, Lock.X25519])
         let out = std.bytes.Bytes.new()
-        d.unlock([own], mut out)?
+        {
+            errdefer Decryptor.cancel(move d)
+            d.unlock([own], mut out)?
+        }
         Decryptor.finish(move d, mut out)?
         assert out.into_vec() == b"hello"
     }
@@ -423,14 +458,17 @@ test "after a wrong passphrase the next one is enough" {
             let file = encrypt(b"hello", [Recipient.from_passphrase("right")?.with_work(10)?], form)?
             let d = waiting_for(file)?
             let out = std.bytes.Bytes.new()
-            assert d.locks() == Option<Vec<Lock>>.Some([Lock.Passphrase { work_factor: 10 }])
-            assert (try d.unlock([Identity.from_passphrase("wrong")?], mut out)) is .Err(Error.NoMatch)
-            assert (try d.unlock([], mut out)) is .Err(Error.NoMatch)
-            assert (try d.unlock([Identity.from_passphrase("right")?.with_limit(9)?], mut out)) is .Err(Error.WorkFactor { asked: 10, limit: 9 })
-            assert d.locks() == Option<Vec<Lock>>.Some([Lock.Passphrase { work_factor: 10 }])
-            d.unlock([Identity.from_passphrase("right")?], mut out)?
-            // The file is open, so this key no longer matters.
-            d.unlock([Identity.from_passphrase("wrong")?], mut out)?
+            {
+                errdefer Decryptor.cancel(move d)
+                assert d.locks() == Option<Vec<Lock>>.Some([Lock.Passphrase { work_factor: 10 }])
+                assert (try d.unlock([Identity.from_passphrase("wrong")?], mut out)) is .Err(Error.NoMatch)
+                assert (try d.unlock([], mut out)) is .Err(Error.NoMatch)
+                assert (try d.unlock([Identity.from_passphrase("right")?.with_limit(9)?], mut out)) is .Err(Error.WorkFactor { asked: 10, limit: 9 })
+                assert d.locks() == Option<Vec<Lock>>.Some([Lock.Passphrase { work_factor: 10 }])
+                d.unlock([Identity.from_passphrase("right")?], mut out)?
+                // The file is open, so this key no longer matters.
+                d.unlock([Identity.from_passphrase("wrong")?], mut out)?
+            }
             Decryptor.finish(move d, mut out)?
             assert out.into_vec() == b"hello"
         }
@@ -445,6 +483,7 @@ test "a changed header stays refused, whatever key comes next" {
         let at = std.bytes.find(file, VERSION_LINE.len() + 1, file.len(), "\n") + 1
         file[at] = if file[at] == 'A' { 'B' } else { 'A' }
         let d = waiting_for(file)?
+        defer Decryptor.cancel(move d)
         let out = std.bytes.Bytes.new()
         assert (try d.unlock([own.clone()], mut out)) is .Err(Error.HeaderChanged)
         assert d.locks() is .None
@@ -461,6 +500,7 @@ test "without a key a file cannot go on, and nothing more is kept" {
             let file = encrypt(some_bytes(PIECE), [key.recipient()?], form)?
             let out = std.bytes.Bytes.new()
             let d = waiting_for(file.view_of()[..1_000])?
+            defer Decryptor.cancel(move d)
             let held = d.held.len()
             assert (try d.push(file.view_of()[1_000..], mut out)) is .Err(Error.NoMatch)
             assert d.held.len() == held
@@ -478,6 +518,7 @@ test "a key that comes before the end of the header is a failure that stays" {
         let file = encrypt(b"hello", [key.recipient()?])?
         for len in [0u64, 30] {
             let d = waiting_for(file.view_of()[..len])?
+            defer Decryptor.cancel(move d)
             let out = std.bytes.Bytes.new()
             assert d.locks() is .None
             assert (try d.unlock([key.clone()], mut out)) is .Err(Error.Header)
@@ -494,11 +535,12 @@ test "a passphrase entry that nothing can open is refused before anybody is aske
         let cases: Vec<(Vec<str>, u64)> = [([salt.clone(), "0"], 32), ([salt.clone(), "01"], 32), ([salt.clone(), "x"], 32), ([salt.clone(), "18446744073709551616"], 32), ([salt.clone()], 32), ([salt.clone(), "1"], 31)]
         for (args, len) in cases {
             let file = file_with([Stanza { kind: "scrypt", args: args.clone(), body: some_bytes(len) }], file_key, b"")?
-            assert (try waiting_for(file)) is .Err(Error.Header)
+            assert refusal(file) is .Some(Error.Header)
         }
         let heavy = waiting_for(file_with([Stanza { kind: "scrypt", args: [salt, "40"], body: some_bytes(32) }], file_key, b"")?)?
+        defer Decryptor.cancel(move heavy)
         assert heavy.locks() == Option<Vec<Lock>>.Some([Lock.Passphrase { work_factor: 40 }])
         let key = wrap(Identity.new_x25519()?.recipient()?, file_key)?
-        assert (try waiting_for(file_with([good, key], file_key, b"")?)) is .Err(Error.Header)
+        assert refusal(file_with([good, key], file_key, b"")?) is .Some(Error.Header)
     }
 }
