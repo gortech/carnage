@@ -104,6 +104,7 @@ The [example](examples/file/main.blood) shows both. Download this repository to 
 age-keygen -o key.txt
 blood run examples/file -- encrypt "$(age-keygen -y key.txt)" LICENSE LICENSE.age
 blood run examples/file -- decrypt key.txt LICENSE.age LICENSE.copy
+blood run examples/file -- part key.txt LICENSE.age 0 11
 ```
 
 **Ask for a passphrase only when a file needs one.** Start with `Decryptor.start_without_keys()`, and push the file until
@@ -116,6 +117,21 @@ is full. Otherwise your program does not compile. `cancel` does not remove a hal
 **When decrypting fails or you call `cancel`, discard what you already have.** Every piece is genuine, but only the end shows
 whether the file is complete. The example writes to a second file first, and renames it at the end.
 
+### Read only a part
+
+To get a few bytes from the middle of a large file, you do not need what comes before them. `Reader` says which bytes of
+the encrypted file it needs, your program fetches them, for example from a storage provider, and `Reader` decrypts them:
+
+1. Push the start of the file into a `Decryptor`, in steps of at most 64 KiB, until `last_piece` says where the last piece
+   of the file is.
+2. Fetch the last piece and give it to `Decryptor.reader`. It proves how long the contents are, and you get a `Reader`.
+3. For each part, `span` says what to fetch, and `open` decrypts it. Even a small part needs one or two pieces of 64 KiB.
+4. Call `close` at the end. Without it, your program does not compile.
+
+Every byte you get is genuine and from the right place. But **damage in a part that you never read stays unnoticed.** A
+part is in memory as a whole, so read a large one in several steps. Files in text form fail with `TextForm`, and you can
+only decrypt them from the start.
+
 ## What you should know
 
 - **It does not say who wrote a file.** Anybody who knows your public key can encrypt a file for you. Sign your files if
@@ -125,17 +141,17 @@ whether the file is complete. The example writes to a second file first, and ren
 - **A file has at most 1,024 recipients,** as with age.
 - **A wrong passphrase looks like a wrong key.** Both give `NoMatch`.
 - **Secrets stay in memory for a while.** Keys and passphrases never appear in an error or when you print a value.
-  `finish` and `cancel` erase the key of the file, but copies from calculating and using it can remain, and the keys you
+  `finish`, `cancel` and `close` erase the key of the file, but copies from calculating and using it can remain, and the keys you
   give the library are not erased.
 - **A crash erases nothing,** and neither does Ctrl+C. If that matters, your program can catch Ctrl+C and, with a little C
   code, turn off core dumps, which can save the keys to the disk after a crash. An encrypted disk also protects what the
   system moves there.
 - **Blood overlooks a forgotten end in rare cases.** So do not put a call that can fail inside a call that takes an
-  `Encryptor` or a `Decryptor`, such as `finish`. Call it before.
+  `Encryptor`, a `Decryptor` or a `Reader`, such as `finish`. Call it before.
 - **It can only ask for random numbers.** It cannot open files, use the network or start other programs, and Blood checks
   that. Whatever needs more, such as plugins or hardware keys, belongs in a package of its own. AWS-LC is C code, which
   Blood cannot check.
-- **Not included:** a command line, reading from the middle of a file, hardware keys, plugins and SSH keys.
+- **Not included:** a command line, hardware keys, plugins and SSH keys.
 - **Tested on Linux with x86-64.** The AWS-LC part is also set up for Linux and macOS on ARM, but nobody has tried it there.
 
 ## Tests
