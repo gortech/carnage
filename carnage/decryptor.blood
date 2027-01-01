@@ -86,7 +86,8 @@ pub fn Decryptor.unlock(mut d: Decryptor, identities: [Identity], mut out: std.b
     }
 }
 
-/// Decrypts the next bytes of the file. After a failure, every later call fails in the same way.
+/// Decrypts the next bytes of the file. After a failure, every later `push`, `unlock` and `finish` fails in
+/// the same way.
 pub fn Decryptor.push(mut d: Decryptor, bytes: [u8], mut out: std.bytes.Bytes) needs { Crypto } fails { Error } {
     if d.failed is .Some(e) { fail e }
     d.take(bytes, mut out) catch {
@@ -101,11 +102,6 @@ priv fn Decryptor.stop(mut d: Decryptor, cause: Error) {
     std.crypto.Secret.zeroize(mut d.key)
     d.waiting = .None
     d.failed = .Some(cause)
-}
-
-/// Wipes the key from before.
-priv fn Decryptor.set_key(mut d: Decryptor, mut key: [u8]) {
-    std.crypto.Secret.wipe(std.mem.replace(mut d.key, hold(mut key)))
 }
 
 /// Gives up and wipes the key that was calculated for this file, at any point and also after a failure.
@@ -194,7 +190,7 @@ priv fn Decryptor.take_binary(mut d: Decryptor, bytes: [u8], mut out: std.bytes.
                 at = end
                 if d.held.len() == FILE_NONCE {
                     let key = std.crypto.Secret.with_secret(d.key, { file_key => payload_key(file_key.bytes[..FILE_KEY_LEN], d.held)? })
-                    d.set_key(mut key)
+                    replace_key(mut d.key, mut key)
                     d.held.clear()
                     d.place = .Pieces
                 }
@@ -223,7 +219,7 @@ priv fn Decryptor.open_header(mut d: Decryptor) needs { Crypto } fails { Error }
     let header = parse_header(bytes)?
     if d.identities is .Some(identities) {
         let file_key = open_file_key(header, bytes, identities)?
-        d.set_key(mut file_key)
+        replace_key(mut d.key, mut file_key)
         d.identities = .None
         d.place = .Nonce
         return
@@ -237,7 +233,7 @@ priv fn Decryptor.open_waiting(mut d: Decryptor, identities: [Identity], mut out
     if d.place is .Start || d.place is .Header { fail Error.Header }
     let .Some(waiting) = d.waiting else { return }
     let file_key = open_file_key(waiting.header, waiting.bytes, identities)?
-    d.set_key(mut file_key)
+    replace_key(mut d.key, mut file_key)
     d.waiting = .None
     d.place = .Nonce
     let rest = std.mem.take(mut d.held)

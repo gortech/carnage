@@ -79,7 +79,7 @@ fn contents_again(file_key: [u8], contents: [u8]) -> Vec<u8> needs { Crypto } fa
     let decryptor = Decryptor.start([])
     decryptor.place = .Nonce
     let key = file_key.to_vec()
-    std.crypto.Secret.wipe(std.mem.replace(mut decryptor.key, hold(mut key)))
+    replace_key(mut decryptor.key, mut key)
     {
         errdefer Decryptor.cancel(move decryptor)
         decryptor.push(contents, mut plain)?

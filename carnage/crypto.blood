@@ -98,6 +98,11 @@ priv fn hold(mut key: [u8]) -> std.crypto.Secret<HeldKey> {
     held
 }
 
+/// Holds another key instead, and wipes the one from before.
+priv fn replace_key(mut held: std.crypto.Secret<HeldKey>, mut key: [u8]) {
+    std.crypto.Secret.wipe(std.mem.replace(mut held, hold(mut key)))
+}
+
 /// 32 or fewer random bytes, filled up with zeros.
 priv fn random(len: u64) -> [u8; 32] needs { std.sys.Random } fails { Error } {
     let bytes = std.sys.Random.bytes(len) catch { _ => fail Error.NoRandom }

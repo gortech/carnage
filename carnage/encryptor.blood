@@ -66,7 +66,7 @@ priv fn Encryptor.seal(mut e: Encryptor, plain: [u8], last: bool, mut out: std.b
     e.write(sealed, mut out)
 }
 
-/// Encrypts the next bytes of the file. After a failure, every later call fails in the same way.
+/// Encrypts the next bytes of the file. After a failure, every later `push` and `finish` fails in the same way.
 pub fn Encryptor.push(mut e: Encryptor, plain: [u8], mut out: std.bytes.Bytes) needs { Crypto } fails { Error } {
     if e.failed is .Some(cause) { fail cause }
     e.take(plain, mut out) catch {
