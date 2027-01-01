@@ -45,15 +45,17 @@ fn Vector.identities(vector: Vector) -> Vec<carnage.Identity> fails { carnage.Er
     out
 }
 
-/// What happened to a file, in the words of the test files, and all bytes that came out before.
-fn outcome(vector: Vector, step: u64) -> (str, Vec<u8>) needs { carnage.Crypto } {
+/// What happened to a file, in the words of the test files, and all bytes that came out before. The keys
+/// come first, or `later`, when the file has shown its locks.
+fn outcome(vector: Vector, step: u64, later: bool) -> (str, Vec<u8>) needs { carnage.Crypto } {
     let out = std.bytes.Bytes.new()
     let result = try {
-        let decryptor = carnage.Decryptor.start(vector.identities()?)
+        let decryptor = if later { carnage.Decryptor.start_without_keys() } else { carnage.Decryptor.start(vector.identities()?) }
         let at: u64 = 0
         while at < vector.file.len() {
             let end = std.num.min(at + step, vector.file.len())
             decryptor.push(vector.file.view_of()[at..end], mut out)?
+            if decryptor.locks() is .Some(_) { decryptor.unlock(vector.identities()?, mut out)? }
             at = end
         }
         carnage.Decryptor.finish(move decryptor, mut out)?
@@ -73,10 +75,13 @@ fn outcome(vector: Vector, step: u64) -> (str, Vec<u8>) needs { carnage.Crypto }
 
 /// What went wrong, or nothing.
 fn mistake(vector: Vector, step: u64, expect: str) -> Option<str> needs { carnage.Crypto } {
-    let (result, plain) = outcome(vector, step)
-    if result != expect { return .Some("${vector.name}: $result, not $expect") }
-    if expect == vector.expect && vector.hash != "" && std.enc.hex_str(std.crypto.sha256(plain)) != vector.hash {
-        return .Some("${vector.name}: wrong contents, ${plain.len()} bytes")
+    for later in [false, true] {
+        let when = if later { "with the keys later" } else { "with the keys first" }
+        let (result, plain) = outcome(vector, step, later)
+        if result != expect { return .Some("${vector.name}: $result, not $expect, $when") }
+        if expect == vector.expect && vector.hash != "" && std.enc.hex_str(std.crypto.sha256(plain)) != vector.hash {
+            return .Some("${vector.name}: wrong contents, ${plain.len()} bytes, $when")
+        }
     }
     .None
 }

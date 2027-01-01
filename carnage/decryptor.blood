@@ -11,10 +11,19 @@ priv enum Decryptor.Place {
     /// Before it is known whether this is the text form.
     Start
     Header
+    /// After the header, when nobody has given a key yet.
+    Locked
     Nonce
     Pieces
     /// After the last piece, when nothing may follow.
     Ended
+}
+
+/// What [[Decryptor.unlock]] needs of a header, also for another try.
+priv struct Waiting {
+    header: Header
+    bytes: Vec<u8>
+    locks: Vec<Lock>
 }
 
 /// Decrypts a file piece by piece, in either form. Every call adds what it could decrypt to `out`.
@@ -22,11 +31,13 @@ priv enum Decryptor.Place {
 /// Those bytes are what the sender wrote, but only [[Decryptor.finish]] tells whether the file is
 /// complete. When it or any other call fails, discard everything that came before.
 pub struct Decryptor {
-    priv identities: Vec<Identity>
+    /// None if the program wants to see the locks first.
+    priv identities: Option<Vec<Identity>>
+    priv waiting: Option<Waiting>
     priv place: Decryptor.Place
     priv form: Form
     priv text: TextReader
-    /// Bytes of the current place that are not enough yet.
+    /// Bytes of the current place that are not enough yet, or that nobody can decrypt yet.
     priv held: Vec<u8>
     /// Where the current line of the header starts in `held`.
     priv line: u64
@@ -37,8 +48,39 @@ pub struct Decryptor {
 }
 
 /// Starts a file that one of `identities` can open.
-pub fn Decryptor.start(move identities: Vec<Identity>) -> Decryptor {
-    Decryptor { identities, place: .Start, form: .Binary, text: TextReader {}, held: [], line: 0, file_key: [0u8; 16], key: [0u8; 32], count: 0, failed: .None }
+pub fn Decryptor.start(move identities: Vec<Identity>) -> Decryptor { new_decryptor(.Some(identities)) }
+
+/// Starts a file without knowing what opens it. Call [[Decryptor.push]] until [[Decryptor.locks]] gives
+/// something, and then [[Decryptor.unlock]]. Push a file in parts, because what follows the header in
+/// the same call stays in memory until then.
+pub fn Decryptor.start_without_keys() -> Decryptor { new_decryptor(.None) }
+
+priv fn new_decryptor(move identities: Option<Vec<Identity>>) -> Decryptor {
+    Decryptor { identities, waiting: .None, place: .Start, form: .Binary, text: TextReader {}, held: [], line: 0, file_key: [0u8; 16], key: [0u8; 32], count: 0, failed: .None }
+}
+
+/// What opens the file, while it waits for a key, and otherwise nothing. Any one of the locks is enough.
+///
+/// Until a key has opened the file, this is only a claim, because anybody can change a header. Kinds that
+/// this library does not know are normal: some programs add one that means nothing.
+pub fn Decryptor.locks(d: Decryptor) -> Option<Vec<Lock>> {
+    if d.waiting is .Some(waiting) { .Some(waiting.locks.clone()) } else { .None }
+}
+
+/// Opens the file that waits for a key, and decrypts what has already arrived of its contents.
+///
+/// After [[Error.NoMatch]], [[Error.WorkFactor]] and [[Error.Unsupported]], call it again with other
+/// keys. Every other failure is final, also when the header is not complete yet. A file that is already
+/// open stays as it is.
+pub fn Decryptor.unlock(mut d: Decryptor, identities: [Identity], mut out: std.bytes.Bytes) needs { Crypto } fails { Error } {
+    if d.failed is .Some(e) { fail e }
+    d.open_waiting(identities, mut out) catch {
+        e => {
+            let again = d.place is .Locked && (e is .NoMatch || e is .Unsupported || e is .WorkFactor { .. })
+            if !again { d.stop(e) }
+            fail e
+        }
+    }
 }
 
 /// Decrypts the next bytes of the file. After a failure, every later call fails in the same way.
@@ -46,12 +88,17 @@ pub fn Decryptor.push(mut d: Decryptor, bytes: [u8], mut out: std.bytes.Bytes) n
     if d.failed is .Some(e) { fail e }
     d.take(bytes, mut out) catch {
         e => {
-            std.mem.volatile_zero(mut d.file_key)
-            std.mem.volatile_zero(mut d.key)
-            d.failed = .Some(e)
+            d.stop(e)
             fail e
         }
     }
+}
+
+priv fn Decryptor.stop(mut d: Decryptor, cause: Error) {
+    std.mem.volatile_zero(mut d.file_key)
+    std.mem.volatile_zero(mut d.key)
+    d.waiting = .None
+    d.failed = .Some(cause)
 }
 
 /// Ends the file, and fails if something is missing.
@@ -59,13 +106,14 @@ pub fn Decryptor.finish(move d: Decryptor, mut out: std.bytes.Bytes) needs { Cry
     defer std.mem.volatile_zero(mut d.file_key)
     defer std.mem.volatile_zero(mut d.key)
     if d.failed is .Some(e) { fail e }
-    if d.form is .Text {
+    if d.form is .Text && !(d.place is .Locked) {
         let binary = std.bytes.Bytes.new()
         TextReader.finish(mut d.text, mut binary)?
         d.take_binary(binary, mut out)?
     }
     match d.place {
         .Start | .Header | .Nonce => fail Error.Header,
+        .Locked => fail Error.NoMatch,
         .Ended => {}
         .Pieces => {
             // Only an empty file has an empty last piece.
@@ -77,6 +125,7 @@ pub fn Decryptor.finish(move d: Decryptor, mut out: std.bytes.Bytes) needs { Cry
 }
 
 priv fn Decryptor.take(mut d: Decryptor, bytes: [u8], mut out: std.bytes.Bytes) needs { Crypto } fails { Error } {
+    if d.place is .Locked { fail Error.NoMatch }
     if d.place is .Start {
         for i in 0..bytes.len() {
             let seen = d.held.len()
@@ -120,6 +169,11 @@ priv fn Decryptor.take_binary(mut d: Decryptor, bytes: [u8], mut out: std.bytes.
                 if feed == bytes.len() { return }
                 if d.held.view_of()[d.line..].starts_with("---") { d.open_header()? } else { d.line = d.held.len() }
             }
+            .Locked => {
+                // The rest of the call that completed the header. A later call does not get here.
+                d.held.push_bytes(bytes[at..])
+                return
+            }
             .Nonce => {
                 let end = std.num.min(at + FILE_NONCE - d.held.len(), bytes.len())
                 d.held.push_bytes(bytes[at..end])
@@ -153,10 +207,33 @@ priv fn Decryptor.take_binary(mut d: Decryptor, bytes: [u8], mut out: std.bytes.
 priv fn Decryptor.open_header(mut d: Decryptor) needs { Crypto } fails { Error } {
     let bytes = std.mem.take(mut d.held)
     let header = parse_header(bytes)?
-    let identities = std.mem.take(mut d.identities)
-    d.file_key = find_file_key(identities, header.stanzas)?
-    if !std.crypto.ct_eq(header_mac(d.file_key, bytes.view_of()[..header.signed])?, header.mac) { fail Error.HeaderChanged }
+    if d.identities is .Some(identities) {
+        d.file_key = open_file_key(header, bytes, identities)?
+        d.identities = .None
+        d.place = .Nonce
+        return
+    }
+    let locks = locks_of(header.stanzas)?
+    d.waiting = .Some(Waiting { header, bytes, locks })
+    d.place = .Locked
+}
+
+priv fn Decryptor.open_waiting(mut d: Decryptor, identities: [Identity], mut out: std.bytes.Bytes) needs { Crypto } fails { Error } {
+    if d.place is .Start || d.place is .Header { fail Error.Header }
+    let .Some(waiting) = d.waiting else { return }
+    d.file_key = open_file_key(waiting.header, waiting.bytes, identities)?
+    d.waiting = .None
     d.place = .Nonce
+    let rest = std.mem.take(mut d.held)
+    d.take_binary(rest, mut out)?
+}
+
+/// The file key, if the whole header is genuine.
+priv fn open_file_key(header: Header, bytes: [u8], identities: [Identity]) -> [u8; 16] needs { Crypto } fails { Error } {
+    let file_key = find_file_key(identities, header.stanzas)?
+    errdefer std.mem.volatile_zero(mut file_key)
+    if !std.crypto.ct_eq(header_mac(file_key, bytes[..header.signed])?, header.mac) { fail Error.HeaderChanged }
+    file_key
 }
 
 /// Opens a piece of full size, which may be the last one.

@@ -106,6 +106,10 @@ blood run examples/file -- encrypt "$(age-keygen -y key.txt)" LICENSE LICENSE.ag
 blood run examples/file -- decrypt key.txt LICENSE.age LICENSE.copy
 ```
 
+**Ask for a passphrase only when a file needs one.** Start with `Decryptor.start_without_keys()`, and push the file until
+`locks()` shows which kinds of keys open it. Then give a key with `unlock`. After a wrong passphrase, call `unlock` again
+with the next one. The locks are only a claim until a key has opened the file, because anybody can change them.
+
 **When decrypting fails, discard what you already have.** Every piece is genuine, but only the end shows whether the file is
 complete. The example writes to a second file first, and renames it at the end.
 
@@ -119,6 +123,9 @@ complete. The example writes to a second file first, and renames it at the end.
 - **A wrong passphrase looks like a wrong key.** Both give `NoMatch`.
 - **Secrets stay in memory for a while.** Keys and passphrases never appear in an error or when you print a value. The
   library erases the keys it calculates, but not the ones you give it, and Blood cannot promise that no copy remains.
+- **It can only ask for random numbers.** It cannot open files, use the network or start other programs, and Blood checks
+  that. Whatever needs more, such as plugins or hardware keys, belongs in a package of its own. AWS-LC is C code, which
+  Blood cannot check.
 - **Not included:** a command line, reading from the middle of a file, hardware keys, plugins and SSH keys.
 - **Tested on Linux with x86-64.** The AWS-LC part is also set up for Linux and macOS on ARM, but nobody has tried it there.
 
