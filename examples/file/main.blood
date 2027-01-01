@@ -7,11 +7,14 @@ fn encrypt(source: std.os.Fd, target: std.os.Fd, recipient: carnage.Recipient) n
     let bytes = std.bytes.Bytes.new()
     let out = std.bytes.Bytes.new()
     let encryptor = carnage.Encryptor.start([recipient.clone()], .Binary, mut out)?
-    while std.sys.Fs.read_some_max(source, mut bytes, STEP)? > 0 {
-        encryptor.push(bytes, mut out)?
-        std.sys.Fs.write_all(target, out)?
-        bytes.clear()
-        out.clear()
+    {
+        errdefer carnage.Encryptor.cancel(move encryptor)
+        while std.sys.Fs.read_some_max(source, mut bytes, STEP)? > 0 {
+            encryptor.push(bytes, mut out)?
+            std.sys.Fs.write_all(target, out)?
+            bytes.clear()
+            out.clear()
+        }
     }
     carnage.Encryptor.finish(move encryptor, mut out)?
     std.sys.Fs.write_all(target, out)?
@@ -60,12 +63,15 @@ fn decrypt(source: std.os.Fd, target: std.os.Fd, key_file: str) needs { std.sys.
     let bytes = std.bytes.Bytes.new()
     let out = std.bytes.Bytes.new()
     let decryptor = carnage.Decryptor.start_without_keys()
-    while std.sys.Fs.read_some_max(source, mut bytes, STEP)? > 0 {
-        decryptor.push(bytes, mut out)?
-        if decryptor.locks() is .Some(locks) { unlock(mut decryptor, locks, key_file, mut out)? }
-        std.sys.Fs.write_all(target, out)?
-        bytes.clear()
-        out.clear()
+    {
+        errdefer carnage.Decryptor.cancel(move decryptor)
+        while std.sys.Fs.read_some_max(source, mut bytes, STEP)? > 0 {
+            decryptor.push(bytes, mut out)?
+            if decryptor.locks() is .Some(locks) { unlock(mut decryptor, locks, key_file, mut out)? }
+            std.sys.Fs.write_all(target, out)?
+            bytes.clear()
+            out.clear()
+        }
     }
     // Only now is it certain that the file is complete.
     carnage.Decryptor.finish(move decryptor, mut out)?

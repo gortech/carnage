@@ -51,12 +51,15 @@ fn outcome(vector: Vector, step: u64, later: bool) -> (str, Vec<u8>) needs { car
     let out = std.bytes.Bytes.new()
     let result = try {
         let decryptor = if later { carnage.Decryptor.start_without_keys() } else { carnage.Decryptor.start(vector.identities()?) }
-        let at: u64 = 0
-        while at < vector.file.len() {
-            let end = std.num.min(at + step, vector.file.len())
-            decryptor.push(vector.file.view_of()[at..end], mut out)?
-            if decryptor.locks() is .Some(_) { decryptor.unlock(vector.identities()?, mut out)? }
-            at = end
+        {
+            errdefer carnage.Decryptor.cancel(move decryptor)
+            let at: u64 = 0
+            while at < vector.file.len() {
+                let end = std.num.min(at + step, vector.file.len())
+                decryptor.push(vector.file.view_of()[at..end], mut out)?
+                if decryptor.locks() is .Some(_) { decryptor.unlock(vector.identities()?, mut out)? }
+                at = end
+            }
         }
         carnage.Decryptor.finish(move decryptor, mut out)?
         "success"

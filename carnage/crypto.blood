@@ -79,6 +79,28 @@ priv fn seal_vec(key: [u8; 32], nonce: [u8; 12], plain: [u8]) -> Vec<u8> needs {
     sealed
 }
 
+/// A key that an [[Encryptor]] or a [[Decryptor]] holds.
+priv struct HeldKey { bytes: [u8; 32] }
+
+impl std.crypto.SecretStruct for HeldKey {}
+
+impl std.crypto.Wipe for HeldKey {
+    fn wipe_in_place(mut x: HeldKey) { std.mem.volatile_zero(mut x.bytes) }
+    fn wipe_blank() -> HeldKey { HeldKey { bytes: [0u8; 32] } }
+    fn wipe_transfer(mut src: HeldKey, mut dst: HeldKey) {
+        let _ = std.slice.copy_bytes(mut dst.bytes, src.bytes)
+        std.mem.volatile_zero(mut src.bytes)
+    }
+}
+
+/// Gives a key of at most 32 bytes a place of its own in memory, and wipes it where it was. An ordinary
+/// field is copied whenever its owner is handed on, and wiping one copy leaves the others.
+priv fn hold(mut key: [u8]) -> std.crypto.Secret<HeldKey> {
+    let held = std.crypto.Secret.init_with(HeldKey { bytes: [0u8; 32] }, { mut slot => let _ = std.slice.copy_bytes(mut slot.bytes, key) })
+    std.mem.volatile_zero(mut key)
+    held
+}
+
 /// 32 or fewer random bytes, filled up with zeros.
 priv fn random(len: u64) -> [u8; 32] needs { std.sys.Random } fails { Error } {
     let bytes = std.sys.Random.bytes(len) catch { _ => fail Error.NoRandom }

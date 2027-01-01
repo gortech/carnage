@@ -78,14 +78,22 @@ fn contents_again(file_key: [u8], contents: [u8]) -> Vec<u8> needs { Crypto } fa
     let plain = std.bytes.Bytes.new()
     let decryptor = Decryptor.start([])
     decryptor.place = .Nonce
-    decryptor.file_key.copy_from(file_key)
-    decryptor.push(contents, mut plain)?
+    let key = file_key.to_vec()
+    std.crypto.Secret.wipe(std.mem.replace(mut decryptor.key, hold(mut key)))
+    {
+        errdefer Decryptor.cancel(move decryptor)
+        decryptor.push(contents, mut plain)?
+    }
     Decryptor.finish(move decryptor, mut plain)?
     let nonce = contents[..FILE_NONCE]
     let out = std.bytes.Bytes.new()
     out.push_bytes(nonce)
-    let encryptor = Encryptor { key: payload_key(file_key, nonce)?, count: std.cell.Cell.new(0), held: [], form: .Binary, text: TextWriter { held: [] }, failed: .None }
-    encryptor.push(plain, mut out)?
+    let same = payload_key(file_key, nonce)?
+    let encryptor = Encryptor { key: hold(mut same), count: 0, held: [], form: .Binary, text: TextWriter { held: [] }, failed: .None }
+    {
+        errdefer Encryptor.cancel(move encryptor)
+        encryptor.push(plain, mut out)?
+    }
     Encryptor.finish(move encryptor, mut out)?
     out.into_vec()
 }
