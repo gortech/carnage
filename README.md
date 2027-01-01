@@ -1,17 +1,36 @@
-# carnage
+<div align="center">
 
-**Encrypt files in [Blood](https://github.com/anomalyco/blood) that everybody can open with [age](https://age-encryption.org).**
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+    <img src="docs/assets/logo.svg" alt="carnage" width="370">
+  </picture>
+</h1>
 
-A library for the [age file format](https://c2sp.org/age): it writes files that the original age opens, and opens files
-that the original age wrote.
+**Encrypt and decrypt files, compatible with [age](https://age-encryption.org).**
+
+A library for [Blood](https://github.com/anomalyco/blood). It reads and writes the [age file format](https://c2sp.org/age).
 
 [![Tests](https://github.com/gortech/carnage/actions/workflows/tests.yml/badge.svg)](https://github.com/gortech/carnage/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-dc1f3a)](LICENSE)
+
+[Get started](#get-started) · [Cryptography](#choose-the-cryptography) · [Keys](#keys) · [Large files](#large-files) · [Limits](#what-you-should-know)
+
+</div>
 
 > [!WARNING]
 > **Do not protect anything important with this library.** Nobody has audited it. Blood is at an early stage, and its own
 > cryptography is unaudited as well. Blood itself says not to use it in production. Choosing AWS-LC replaces that
 > cryptography, but it does not make this library, or its connection to AWS-LC, audited.
+
+## Highlights
+
+- **Works both ways with age.** It opens what the original age wrote, and age opens what it writes. The tests check this
+  with age itself, and with every official test file.
+- **Post-quantum keys.** They also protect against somebody who copies a file today and has a quantum computer later.
+- **You choose the cryptography.** Use [AWS-LC](https://github.com/aws/aws-lc), or stay
+  [without any C code](#choose-the-cryptography).
+- **Files of any size.** [Piece by piece](#large-files), the memory it needs does not grow with the file.
 
 ## Get started
 
@@ -72,8 +91,8 @@ Without `carnage.awslc` in your `package.blood`, no C code gets into your progra
 | A key file from `age-keygen` | `carnage.identities_in(text)` |
 | A passphrase | `carnage.Identity.from_passphrase(text)` |
 
-Post-quantum keys also protect against somebody who copies a file today and has a quantum computer later. To open such a
-file, age needs version 1.3. One file cannot be for both kinds of keys, because the older kind would undo the protection.
+To open a file for a post-quantum key, age needs version 1.3. One file cannot be for both kinds of keys, because the older
+kind would undo the protection.
 
 ## Large files
 
@@ -110,3 +129,11 @@ blood test --skip-tag age    # every official test file, with both kinds of cryp
 blood test --tag age         # both ways with the original age, which must be 1.3.2 or newer
 acceptance/outside.sh        # the last commit, as your program would install it
 ```
+
+## Bugs and ideas
+
+Bug reports and ideas are welcome: [open an issue](https://github.com/gortech/carnage/issues). Pull requests are not accepted.
+
+## License
+
+[MIT](LICENSE)
