@@ -107,9 +107,9 @@ if ./file part key.txt theirs.age 1 x 2>said; then echo "a length that is no num
 grep -q 'part KEY-FILE' said
 
 # What is left of a damaged file, with zeros in the place of the second piece, and of one that is cut off.
-rescued() { if ./file rescue key.txt "$1" rescued 2>said; then echo "$1 is not called damaged" >&2; exit 1; fi; grep -q 'this file is damaged' said; }
+rescued() { rm -f rescued; if ./file rescue key.txt "$1" rescued 2>said; then echo "$1 is not called damaged" >&2; exit 1; fi; grep -q 'this file is damaged' said; }
 rescued damaged.age
-grep -q 'lost: 65536 bytes from 65536 on' said
+grep -q 'damaged: 65536 zeros from 65536 on' said
 if grep -q 'end is missing' said; then echo "the end of damaged.age was not seen" >&2; exit 1; fi
 { head -c 65536 plain; head -c 65536 /dev/zero; tail -c +131073 plain; } | cmp - rescued
 rescued cut.age
@@ -119,8 +119,16 @@ head -c 196608 rescued | cmp - start
 ./file rescue key.txt theirs.age whole 2>said
 cmp whole plain
 test ! -s said
-printf 'right\n' | ./file rescue no-such-file locked10.age whole 2>said
+printf 'right\n' | ./file rescue no-such-file locked10.age unlocked 2>said
+cmp unlocked plain
+# It never replaces a file, not even the damaged one.
+cp cut.age before.age
+for there in whole ./cut.age; do
+    if ./file rescue key.txt cut.age "$there" 2>said; then echo "$there was replaced" >&2; exit 1; fi
+    grep -q 'File exists' said
+done
 cmp whole plain
+cmp cut.age before.age
 if ./file rescue key.txt plain nothing 2>said; then echo "a file that is no age file was rescued" >&2; exit 1; fi
 test ! -e nothing
 test ! -e nothing.part

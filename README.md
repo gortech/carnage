@@ -141,13 +141,14 @@ often still good. To get them back:
 
 1. Call `allow_damage` on a new `Decryptor`, and push the whole file as usual. Each damaged piece gives zeros instead, so
    everything after it stays in its place.
-2. End with `finish_damaged` instead of `finish`. It lists the `holes`, and says whether the file is `intact` and whether
-   its real end was seen.
+2. End with `finish_damaged` instead of `finish`. It lists the `holes` with zeros, and says whether the file is `intact`
+   and whether its real end was seen. If not, the output can be longer or shorter than the original.
 
 Some damage costs more than one piece:
 
 - **A damaged header, or damage in the 16 bytes after it:** nothing can be rescued, because no piece opens without them.
-- **Bytes that are missing in the middle or were added there:** everything after that place is lost.
+- **Bytes that are missing in the middle or were added there:** they move everything after them, and a piece that is not in
+  its place is lost.
 - **Bytes that were added at the end:** the last piece is lost if it is shorter than 64 KiB, as in most files.
 - **Text form:** works only while the text itself is still valid.
 

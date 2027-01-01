@@ -32,7 +32,7 @@ fn rescued(file: [u8], key: Identity) -> (Vec<u8>, Damage) needs { Crypto, std.t
 }
 
 /// Why nothing comes back, or None if something does.
-fn lost(file: [u8], key: Identity) -> Option<Error> needs { Crypto } { (try { rescued_with(allowing(key), file, 1_000, key)? }).err() }
+fn rescue_refusal(file: [u8], key: Identity) -> Option<Error> needs { Crypto } { (try { rescued_with(allowing(key), file, 1_000, key)? }).err() }
 
 /// Why the normal end refuses `file` although damage is allowed, or None if it does not.
 fn strict_refusal(file: [u8], key: Identity) -> Option<Error> needs { Crypto } {
@@ -160,7 +160,7 @@ test "bytes after a short last piece lose that piece" {
             assert !damage.intact && !damage.end_seen
             assert damage.holes == [Span { at: 2 * PIECE, len: out.len() - 2 * PIECE }]
         }
-        assert lost(with_more(encrypt(b"hello", [key.recipient()?])?, 1), key) is .Some(Error.Payload)
+        assert rescue_refusal(with_more(encrypt(b"hello", [key.recipient()?])?, 1), key) is .Some(Error.Payload)
     }
 }
 
@@ -187,11 +187,11 @@ test "pieces at another place than their own are lost, and without one that is l
                 assert out.view_of()[..PIECE] == plain.view_of()[..PIECE]
                 assert damage.holes == [Span { at: PIECE, len: out.len() - PIECE }]
             } else {
-                assert lost(moved, key) is .Some(Error.Payload)
+                assert rescue_refusal(moved, key) is .Some(Error.Payload)
             }
         }
         // Nothing is left of the contents at all.
-        assert lost(bytes[..start], key) is .Some(Error.Payload)
+        assert rescue_refusal(bytes[..start], key) is .Some(Error.Payload)
     }
 }
 
@@ -200,13 +200,13 @@ test "headers, keys and the text form fail as without permission for damage" {
         let key = Identity.new_x25519()?
         let file = encrypt(some_bytes(PIECE + 5), [key.recipient()?])?
         let start = file.len() - PIECE - 5 - 2 * TAG
-        assert lost(file, Identity.new_x25519()?) is .Some(Error.NoMatch)
-        assert lost(file.view_of()[..start - 1], key) is .Some(Error.Header)
+        assert rescue_refusal(file, Identity.new_x25519()?) is .Some(Error.NoMatch)
+        assert rescue_refusal(file.view_of()[..start - 1], key) is .Some(Error.Header)
         let changed = file.clone()
         // The last character of the checksum has two bits that must be zero, so change one before it.
         let at = start - FILE_NONCE - 10
         changed[at] = if changed[at] == 'A' { 'B' } else { 'A' }
-        assert lost(changed, key) is .Some(Error.HeaderChanged)
+        assert rescue_refusal(changed, key) is .Some(Error.HeaderChanged)
 
         let plain = some_bytes(3 * PIECE)
         let text = encrypt(plain, [key.recipient()?], .Text)?
@@ -216,7 +216,7 @@ test "headers, keys and the text form fail as without permission for damage" {
         let holes = [Span { at: PIECE, len: PIECE }]
         assert rescued(text, key)? == (with_zeros(plain, holes.to_vec()), Damage { intact: false, end_seen: true, holes: holes.to_vec() })
         text[middle] = '*'
-        assert lost(text, key) is .Some(Error.Armor)
+        assert rescue_refusal(text, key) is .Some(Error.Armor)
     }
 }
 

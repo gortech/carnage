@@ -59,7 +59,7 @@ fn unlock(mut decryptor: encage.Decryptor, locks: Vec<encage.Lock>, key_file: st
     }
 }
 
-/// Says what is damaged, which only happens if the program allows it with `damaged`.
+/// With `damaged`, goes on after a damaged piece, and says what is damaged.
 fn decrypt(source: std.os.Fd, target: std.os.Fd, key_file: str, damaged: bool) -> Option<encage.Damage> needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, encage.Crypto } fails { std.sys.IoError, std.Malformed, encage.Error } {
     let bytes = std.bytes.Bytes.new()
     let out = std.bytes.Bytes.new()
@@ -75,17 +75,21 @@ fn decrypt(source: std.os.Fd, target: std.os.Fd, key_file: str, damaged: bool) -
             out.clear()
         }
     }
-    let damage: Option<encage.Damage> = .None
     // Only now is it certain whether the file is complete.
-    if damaged { damage = .Some(encage.Decryptor.finish_damaged(move decryptor, mut out)?) } else { encage.Decryptor.finish(move decryptor, mut out)? }
+    let damage: Option<encage.Damage> = if damaged {
+        .Some(encage.Decryptor.finish_damaged(move decryptor, mut out)?)
+    } else {
+        encage.Decryptor.finish(move decryptor, mut out)?
+        .None
+    }
     std.sys.Fs.write_all(target, out)?
     damage
 }
 
-/// Tells a person what is missing in a rescued file.
+/// Tells a person what is missing in a rescued file. How much was there before is not known if the end is missing.
 fn report(damage: encage.Damage) needs { std.sys.Stdio } {
-    for hole in damage.holes { std.sys.Stdio.eprintln("lost: ${hole.len} bytes from ${hole.at} on, now zeros") }
-    if !damage.end_seen { std.sys.Stdio.eprintln("the end is missing or damaged, so there may have been more") }
+    for hole in damage.holes { std.sys.Stdio.eprintln("damaged: ${hole.len} zeros from ${hole.at} on") }
+    if !damage.end_seen { std.sys.Stdio.eprintln("the end is missing or damaged, so the length may be wrong") }
     if !damage.intact { std.sys.Stdio.eprintln("this file is damaged") }
 }
 
@@ -130,8 +134,10 @@ fn print_part(path: str, key_file: str, start: u64, len: u64) needs { std.sys.Fs
 }
 
 /// Writes to a new file beside the target first, so that only `rescue` can leave a part of a damaged file there.
-/// Gives false if something is missing.
+/// Gives false if the file is damaged.
 fn run(args: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Tty, encage.Crypto } fails { std.sys.IoError, std.Malformed, encage.Error } {
+    // What is lost in a damaged file must not replace a good copy, or the damaged file itself.
+    if args[0] == "rescue" && std.sys.Fs.exists(args[3])? { fail std.sys.IoError { path: args[3].clone(), kind: .Exists } }
     let part = "${args[3]}.part"
     let source = std.sys.Fs.open(args[2], .Read)?
     defer std.sys.Fs.close_quiet(move source)
